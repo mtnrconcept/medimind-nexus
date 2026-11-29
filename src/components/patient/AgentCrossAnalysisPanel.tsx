@@ -75,7 +75,7 @@ function SourceLinks({ urls }: { urls: string[] }) {
   if (!links.size) return <p className="text-xs text-muted-foreground">Source de cette proposition non précisée.</p>;
   return (
     <div className="space-y-1.5">
-      <p className="text-xs font-medium text-muted-foreground">Sources citées</p>
+      <p className="text-xs font-medium text-muted-foreground">Sources tracées · passages à vérifier</p>
       <ul className="flex flex-wrap gap-x-4 gap-y-2">
         {[...links].map(([href, hostname], index) => (
           <li key={href} className="min-w-0 max-w-full">

@@ -75,6 +75,7 @@ test('source links reject active or credential-bearing URLs and never render mod
   const html = render(review);
   assert.equal((html.match(/href="https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/12345678\/"/g) || []).length, 1);
   assert.match(html, /rel="noopener noreferrer"/);
+  assert.match(html, /Sources tracées · passages à vérifier/);
   assert.doesNotMatch(html, /href="(?:javascript:|data:|http:)|account:secret|<script>/);
   assert.match(html, /&lt;script&gt;unsafe\(\)&lt;\/script&gt;/);
 });

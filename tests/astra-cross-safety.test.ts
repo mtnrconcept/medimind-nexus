@@ -187,6 +187,8 @@ test('a final option cannot silently lose a dependent action whose source is mis
     'A missing option-level source must not leave an affirmative final summary with a silently removed option');
   const valid = readAgentPlan(plan, [source], [...selected, concurrent], [candidate]);
   assert.equal(valid.options[0].changes.length, 2);
+  assert.ok(valid.options[0].requiredChecks.some(check => /chaque source citée.*passage.*avant toute décision clinique/i.test(check)),
+    'A provider-traced URL must never make an unverified source passage look clinically validated');
 });
 
 test('a traced non-pharmacological treatment keeps its indication while remaining contextual without an excerpt', () => {
