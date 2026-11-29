@@ -21,7 +21,21 @@ export function mentionsChickenpox(text: string): boolean {
 
 /** A scope conflict can rule a citation out. Passing this test cannot establish relevance. */
 export function onlyMentionsReactivation(title: string): boolean {
-  const words = diseaseWords(title);
+  // Vaccination history in a zoster title does not identify primary chickenpox as the illness studied.
+  const words = diseaseWords(title).replace(/\b(?:varicella|varicelle|chicken ?pox) vaccin(?:e|es|ation|ations)\b/g, 'vaccine');
   return /\b(?:zoster|zona|shingles|ramsay hunt|reactivation of (?:the )?vzv|vzv reactivation)\b/.test(words) &&
     !chickenpox.test(words);
+}
+
+export function includesPrednisone(pair: PairCandidate): boolean {
+  return [pair.left, pair.right].some(entity => entity.type === 'medication' &&
+    medicalSearchTerms(entity).some(term => term.toLowerCase() === 'prednisone'));
+}
+
+/** A reference unit in a quoted dose does not identify the corticosteroid administered. */
+export function onlyPrednisoneEquivalent(passage: string): boolean {
+  const words = normalizeSearchText(passage);
+  if (!/\bprednisone\b/.test(words)) return false;
+  const otherMentions = words.replace(/\bprednisone equivalents?\b|\bequivalente?s? (?:of |to |de |a |en |doses? |dosage |per |par |day |jour |[0-9]+ |mg |kg |m2 ){0,16}prednisone\b/g, '');
+  return !/\bprednisone\b/.test(otherMentions);
 }

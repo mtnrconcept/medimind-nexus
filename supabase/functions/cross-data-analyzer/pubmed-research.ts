@@ -1,5 +1,5 @@
-import { includesChickenpox, onlyMentionsReactivation } from './citation-scope.ts';
-import { medicalSearchTerms, medicalSearchScope } from '../_shared/medical-terminology.ts';
+import { includesChickenpox, mentionsChickenpox, onlyMentionsReactivation } from './citation-scope.ts';
+import { medicalSearchTerms, medicalSearchScope, normalizeSearchText } from '../_shared/medical-terminology.ts';
 import type { PairCandidate } from './analysis-utils.ts';
 
 export type LiteratureStatus = 'matched' | 'empty' | 'unavailable';
@@ -12,10 +12,30 @@ export interface PairResearchResult {
   query: string; status: LiteratureStatus; articles: LiteratureArticle[];
   providers: LiteratureProviderStatus[]; retrievedAt: string; scopeNotes?: string[];
 }
+const quoteTerm = (value: string) => '"' + value.replace(/["\\[\]{}|<>]/g, ' ').replace(/\s+/g, ' ').trim() + '"';
 export function buildPairSearchQuery(pair: PairCandidate): string {
-  const term = (value: string) => '"' + value.replace(/["\\[\]{}|<>]/g, ' ').replace(/\s+/g, ' ').trim() + '"';
-  const side = (entity: PairCandidate['left']) => '(' + medicalSearchTerms(entity).map(term).join(' OR ') + ')';
+  const side = (entity: PairCandidate['left']) => '(' + medicalSearchTerms(entity).map(quoteTerm).join(' OR ') + ')';
   return side(pair.left) + ' AND ' + side(pair.right);
+}
+
+function chickenpoxMedicationTerms(pair: PairCandidate): string[] {
+  const entities = [pair.left, pair.right];
+  const medication = entities.find(entity => entity.type === 'medication');
+  // Keep narrower imported conditions (e.g. post-varicella complications) in their original queries.
+  if (!medication || !entities.some(entity => entity.type === 'pathology' &&
+    medicalSearchTerms(entity).some(term => /^(varicella|chickenpox)$/i.test(term)))) return [];
+  return medicalSearchTerms(medication);
+}
+
+function rankChickenpoxCandidates(articles: LiteratureArticle[], drugTerms: string[]): LiteratureArticle[] {
+  const normalizedTerms = drugTerms.map(normalizeSearchText).filter(Boolean);
+  const mentionsBoth = (article: LiteratureArticle) => {
+    const words = ' ' + normalizeSearchText(article.title + ' ' + article.abstract) + ' ';
+    return mentionsChickenpox(article.title) && normalizedTerms.some(term => words.includes(' ' + term + ' '));
+  };
+  // Preserve provider relevance order inside each group. A mention does not establish an indication or exposure.
+  return articles.map(article => ({ article, both: mentionsBoth(article) }))
+    .sort((a, b) => Number(b.both) - Number(a.both)).map(row => row.article);
 }
 function plain(value: string): string {
   return value.replace(/<[^>]*>/g, ' ').replace(/&(?:#(x[0-9a-f]+|[0-9]+)|([a-z]+));/gi, (_all, numeric: string, name: string) => {
@@ -143,11 +163,17 @@ export function createLiteratureSearch(options: { apiKey?: string; fetcher?: typ
     const providers: LiteratureProviderStatus[] = [];
     const limit = Number.isFinite(requestedLimit) ? Math.max(1, Math.min(8, Math.floor(requestedLimit))) : 5;
     const primaryVaricella = typeof pair !== 'string' && includesChickenpox(pair);
+    const drugTerms = typeof pair === 'string' ? [] : chickenpoxMedicationTerms(pair);
+    const focusedQuery = drugTerms.length ? '("chickenpox"[Title] OR "varicella"[Title]) AND (' +
+      drugTerms.map(term => quoteTerm(term) + '[Title/Abstract]').join(' OR ') + ')' : undefined;
     let articles: LiteratureArticle[] = [];
     for (const [name, search] of [['PubMed', pubmed], ['Europe PMC', europePmc]] as const) {
       try {
-        const result = await search(query, limit);
+        const providerQuery = name === 'PubMed' && focusedQuery ? focusedQuery : query;
+        const poolLimit = focusedQuery ? Math.min(8, limit * 3) : limit;
+        const result = await search(providerQuery, poolLimit);
         articles = primaryVaricella ? result.articles.filter(article => !onlyMentionsReactivation(article.title)) : result.articles;
+        if (focusedQuery) articles = rankChickenpoxCandidates(articles, drugTerms).slice(0, limit);
         providers.push({ name, status: articles.length ? 'matched' : 'empty', count: result.count, query: result.query });
         if (articles.length) break;
       } catch (error) {

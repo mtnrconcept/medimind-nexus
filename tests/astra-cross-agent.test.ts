@@ -272,3 +272,23 @@ test('the five-concept fixture preserves ten pairs, twenty directions and separa
   assert.equal(applyAgentResult(state, nextAgentStep(state), uncertain, [], 0), true);
   assert.equal(state.analysis.agentReview?.plan?.status, 'insufficient_context');
 });
+
+test('a traced class study expressed in prednisone equivalents cannot validate a specific exposure in the agent matrix', () => {
+  const [pair] = buildPairCandidates([{ name: 'Varicelle', type: 'pathology' }, { name: 'Prednisone', type: 'medication' }]);
+  const cell = rawCell(pair);
+  const direction = { ...cell.directions[0], verdict: 'cited_relation', sourceUrls: [source.url] };
+  const evidence = 'Les expositions aux corticoïdes ont été mesurées en équivalent prednisone.';
+  const links = [{ ...direction, relationKind: 'association', evidence, evidenceSupport: 'direct',
+    context: { condition: 'same', route: 'same' } }];
+  const result = readAgentCells([{ ...cell, directions: [direction, cell.directions[1]], links }], [pair], [source], 1);
+  assert.deepEqual(result.cells[pair.pairHash], []);
+  assert.equal(result.assessments[0]?.directions?.length, 2);
+  assert.equal(result.assessments[0]?.verdict, 'insufficient');
+  assert.match(result.assessments[0]?.limitations ?? '', /équivalent/i);
+  const exposed = { title: 'Documented exposure in primary chickenpox', url: 'https://pubmed.ncbi.nlm.nih.gov/3/' };
+  const documented = { ...links[0], sourceUrls: [exposed.url], evidence: 'La prise de prednisone est explicitement documentée.' };
+  const mixed = readAgentCells([{ ...cell, directions: [direction, cell.directions[1]], links: [...links, documented] }],
+    [pair], [source, exposed], 1);
+  assert.deepEqual(mixed.cells[pair.pairHash].map(link => link.webSources), [[exposed.url]]);
+  assert.deepEqual(mixed.assessments[0]?.directions?.[0].sourceUrls, [exposed.url]);
+});

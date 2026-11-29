@@ -1,4 +1,4 @@
-import { includesChickenpox, onlyMentionsReactivation } from './citation-scope.ts';
+import { includesChickenpox, includesPrednisone, onlyMentionsReactivation, onlyPrednisoneEquivalent } from './citation-scope.ts';
 import type { CausalLink, PairCandidate } from './analysis-utils.ts';
 
 export const RELATION_ENGINE_VERSION = 2;
@@ -59,6 +59,7 @@ export function validateRelationEvidence(raw: unknown, normalized: CausalLink, p
   if (!RELATION_KINDS.includes(kind) || kind === 'uncertain' || !Array.isArray(candidate.evidenceQuotes)) return null;
   const permitted = new Map(sources.filter(s => /^https:\/\/pubmed\.ncbi\.nlm\.nih\.gov\/[1-9][0-9]{0,8}\/$/.test(s.url)).map(s => [s.url,s]));
   const primaryVaricella = includesChickenpox(pair);
+  const concernsPrednisone = includesPrednisone(pair);
   const quotes: EvidenceQuote[] = [];
   const cited: EvidenceSource[] = [];
   for (const value of candidate.evidenceQuotes.slice(0,4)) {
@@ -69,6 +70,7 @@ export function validateRelationEvidence(raw: unknown, normalized: CausalLink, p
     if (primaryVaricella && source && (onlyMentionsReactivation(source.title) || onlyMentionsReactivation(passage))) continue;
     if (!source?.abstract || passage.length < 30 || passage.length > 900 ||
         !['direct','contextual'].includes(String(item.support)) || !key(source.abstract).includes(key(passage))) continue;
+    if (concernsPrednisone && (onlyPrednisoneEquivalent(passage) || onlyPrednisoneEquivalent(source.abstract))) continue;
     quotes.push({url:source.url,quote:passage,support:item.support as EvidenceQuote['support']});
     cited.push(source);
   }

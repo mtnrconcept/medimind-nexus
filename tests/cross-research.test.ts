@@ -119,3 +119,45 @@ test('a chickenpox pair skips Ramsay Hunt hits and checks Europe PMC for in-scop
   assert.deepEqual(result.articles.map(a => a.title), [fallback[1]]);
   assert.deepEqual(result.providers.map(p => [p.name, p.status, p.count]), [['PubMed', 'empty', 1], ['Europe PMC', 'matched', 2]]);
 });
+
+test('PubMed retrieves a bounded pool before choosing literature on primary chickenpox and the selected drug', async () => {
+  const [requested] = buildPairCandidates([{ name: 'Prednisone', type: 'medication' }, { name: 'Varicelle', type: 'pathology' }]);
+  const rows = [
+    ['Ramsay Hunt syndrome', 'Prednisone is discussed.'],
+    ['Herpes zoster after varicella vaccination', 'Prednisone is discussed.'],
+    ['Vasculitis', 'A review.'],
+    ['Primary varicella during immunosuppression', 'Prednisone exposure was recorded.'],
+    ['Chickenpox following treatment', 'The report describes prednisone use.'],
+  ];
+  const calls: URL[] = [];
+  const search = createLiteratureSearch({ intervalMs: 0, fetcher: async input => {
+    const url = new URL(String(input));
+    calls.push(url);
+    const n = Number(url.searchParams.get('retmax'));
+    if (n) return Response.json({ esearchresult: { count: '5', idlist: rows.slice(0, n).map((_, i) => String(i + 1)) } });
+    return new Response(url.searchParams.get('id')!.split(',').map(id => {
+      const [title, abstract] = rows[Number(id) - 1];
+      return '<PubmedArticle><PMID>' + id + '</PMID><ArticleTitle>' + title + '</ArticleTitle><AbstractText>' + abstract + '</AbstractText></PubmedArticle>';
+    }).join(''));
+  }});
+  const result = await search(requested, 2);
+  assert.deepEqual(result.articles.map(a => a.pmid), ['4', '5']);
+  assert.equal(calls.length, 2);
+  assert.ok(Number(calls[0].searchParams.get('retmax')) <= 8);
+  assert.match(result.providers[0].query!, /"prednisone"\[Title\/Abstract\]/i);
+});
+
+test('Europe PMC receives its own broad query when the focused PubMed search is empty', async () => {
+  const [requested] = buildPairCandidates([{ name: 'Varicelle', type: 'pathology' }, { name: 'Acyclovir', type: 'medication' }]);
+  const search = createLiteratureSearch({ intervalMs: 0, fetcher: async input => {
+    const url = new URL(String(input));
+    if (url.hostname === 'eutils.ncbi.nlm.nih.gov') return Response.json({ esearchresult: { count: '0', idlist: [] } });
+    const query = url.searchParams.get('query')!;
+    assert.doesNotMatch(query, /\[Title/);
+    assert.match(query, /aciclovir/i);
+    return Response.json({ hitCount: 1, resultList: { result: [{ source: 'MED', id: '4', title: 'Acyclovir for chickenpox' }] } });
+  }});
+  const result = await search(requested, 2);
+  assert.equal(result.articles[0]?.provider, 'Europe PMC');
+  assert.match(result.providers[0].query!, /\[Title\/Abstract\]/);
+});
