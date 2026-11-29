@@ -109,6 +109,12 @@ test('native citations must be in actual allowed tool sources, never generated U
   assert.equal(result.cells[pair.pairHash][0].evidenceOrigin, 'openai_web_search');
   assert.equal(result.cells[pair.pairHash][0].citationVerification, 'provider_trace');
   assert.equal(result.cells[pair.pairHash][0].evidenceQuotes, undefined);
+  assert.equal(result.cells[pair.pairHash][0].evidenceSupport, 'contextual');
+  assert.equal(result.cells[pair.pairHash][0].relationship, 'Usage rapporté');
+  assert.equal(result.cells[pair.pairHash][0].evidence, rawLink.evidence);
+  assert.match(result.cells[pair.pairHash][0].contextLimitations?.join(' ') || '', /passage/i);
+  assert.equal(result.assessments[0].evidenceSupport, 'contextual');
+  assert.match(result.assessments[0].limitations, /passage source/i);
   assert.equal(readAgentCells([cell], [pair], [], 1).cells[pair.pairHash].length, 0);
   const spoofed = { ...source, url: 'https://dailymed.nlm.nih.gov.attacker.invalid/claim' };
   rawLink.sourceUrls = [spoofed.url];
@@ -221,4 +227,75 @@ test('new review jobs use Sol high while historical jobs retain their saved Astr
   legacy.agent.reviewModel = ASTRA_MODEL;
   const previous = buildAgentRequest(legacy, { kind: 'plan', pairs: [] });
   assert.equal(previous.options.model, ASTRA_MODEL);
+});
+
+test('varicella directions and edges cannot cite a reactivation-only title even when the model declares direct support', () => {
+  const reactivation = { title: '[Ramsay-Hunt syndrome].', url: 'https://pubmed.ncbi.nlm.nih.gov/17373867/' };
+  const primary = { title: 'Prednisone exposure and primary varicella (synthetic)', url: 'https://pubmed.ncbi.nlm.nih.gov/2/' };
+  for (const [condition, sources, expected] of [
+    ['Varicella without complication', [reactivation], []],
+    ['Varicelle', [reactivation, primary], [primary.url]],
+    ['Chickenpox', [{ ...reactivation, title: 'Herpes zoster caused by varicella-zoster virus' }], []],
+    ['Varicelle', [{ ...reactivation, title: 'Simian varicella virus in a model of varicella' }], []],
+    ['Zona', [reactivation], [reactivation.url]],
+  ] as const) {
+    const [pair] = buildPairCandidates([{ name: condition, type: 'pathology' }, { name: 'Prednisone', type: 'medication' }]);
+    const urls = sources.map(s => s.url);
+    const directions = rawCell(pair).directions.map(d => ({ ...d, verdict: 'cited_relation', sourceUrls: urls }));
+    const links = directions.map(d => ({ ...d, relationKind: 'association', evidence: 'Relation proposée dans le test.',
+      evidenceSupport: 'direct', context: { condition: 'same', route: 'same' } }));
+    const result = readAgentCells([{ pairHash: pair.pairHash, directions, links }], [pair], [...sources], 1);
+    const assessment = result.assessments[0];
+    assert.deepEqual(assessment.directions?.map(d => d.sourceUrls), [expected, expected], condition);
+    assert.equal(assessment.directions?.length, 2);
+    assert.deepEqual(result.cells[pair.pairHash].map(link => link.webSources), expected.length ? [expected, expected] : []);
+    assert.equal(assessment.verdict === 'cited_relation', expected.length > 0);
+  }
+});
+
+test('the five-concept fixture preserves ten pairs, twenty directions and separate draft and final checks', () => {
+  const selected: SelectedElement[] = ['Syndrome néphrotique', 'Varicelle', 'Cyclosporine', 'Prednisone', 'Acyclovir']
+    .map((name, i) => ({ name, type: i < 2 ? 'pathology' : 'medication' }));
+  const state = createAgentState(selected);
+  while (nextAgentStep(state).kind === 'pairs') {
+    const step = nextAgentStep(state);
+    applyAgentResult(state, step, { cells: step.pairs.map(rawCell) }, [], 1,
+      { webSearchQueries: researchQueries(state), webQueryCalls: 1 });
+  }
+  assert.equal(state.analysis.agentReview?.coverage.reviewedPairs, 10);
+  assert.equal(state.analysis.pairAssessments?.flatMap(a => a.directions ?? []).length, 20);
+  const offTopic = { title: 'Ramsay Hunt syndrome.', url: 'https://pubmed.ncbi.nlm.nih.gov/11459884/' };
+  const wrong = { status: 'review_required', summary: 'Proposition simulée à vérifier.', candidates: [], options: [{
+    id: '1', title: 'Option pour la varicelle', rationale: 'À vérifier sur données synthétiques.', sourceUrls: [offTopic.url],
+    changes: [{ action: 'monitor', target: 'Varicelle', rationale: 'Surveillance à discuter.', sourceUrls: [offTopic.url] }],
+  }] };
+  assert.equal(nextAgentStep(state).kind, 'plan');
+  for (const audited of [undefined, []]) {
+    assert.throws(() => readAgentPlan(wrong, [offTopic], selected, audited), /source/i);
+  }
+  const uncertain = { status: 'insufficient_context', summary: 'Données insuffisantes pour conclure.', candidates: [], options: [] };
+  applyAgentResult(state, nextAgentStep(state), uncertain, [], 1);
+  assert.equal(nextAgentStep(state).kind, 'final');
+  assert.equal(applyAgentResult(state, nextAgentStep(state), uncertain, [], 0), true);
+  assert.equal(state.analysis.agentReview?.plan?.status, 'insufficient_context');
+});
+
+test('a traced class study expressed in prednisone equivalents cannot validate a specific exposure in the agent matrix', () => {
+  const [pair] = buildPairCandidates([{ name: 'Varicelle', type: 'pathology' }, { name: 'Prednisone', type: 'medication' }]);
+  const cell = rawCell(pair);
+  const direction = { ...cell.directions[0], verdict: 'cited_relation', sourceUrls: [source.url] };
+  const evidence = 'Les expositions aux corticoïdes ont été mesurées en équivalent prednisone.';
+  const links = [{ ...direction, relationKind: 'association', evidence, evidenceSupport: 'direct',
+    context: { condition: 'same', route: 'same' } }];
+  const result = readAgentCells([{ ...cell, directions: [direction, cell.directions[1]], links }], [pair], [source], 1);
+  assert.deepEqual(result.cells[pair.pairHash], []);
+  assert.equal(result.assessments[0]?.directions?.length, 2);
+  assert.equal(result.assessments[0]?.verdict, 'insufficient');
+  assert.match(result.assessments[0]?.limitations ?? '', /équivalent/i);
+  const exposed = { title: 'Documented exposure in primary chickenpox', url: 'https://pubmed.ncbi.nlm.nih.gov/3/' };
+  const documented = { ...links[0], sourceUrls: [exposed.url], evidence: 'La prise de prednisone est explicitement documentée.' };
+  const mixed = readAgentCells([{ ...cell, directions: [direction, cell.directions[1]], links: [...links, documented] }],
+    [pair], [source, exposed], 1);
+  assert.deepEqual(mixed.cells[pair.pairHash].map(link => link.webSources), [[exposed.url]]);
+  assert.deepEqual(mixed.assessments[0]?.directions?.[0].sourceUrls, [exposed.url]);
 });

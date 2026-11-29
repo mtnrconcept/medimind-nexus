@@ -23,6 +23,7 @@ server-side OpenAI clinical synthesis.
 | POST | `/extract/batch` | Batch entity extraction |
 | POST | `/embed` | Generate embeddings |
 | POST | `/embed/similarity` | Find similar texts |
+| POST | `/embed/batch-similarity` | Rank candidates for multiple queries with cosine similarity |
 
 ## Local Development
 

@@ -6,9 +6,14 @@ Uses scispaCy for biomedical NER
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import List, Optional
-import spacy
+import re
+import unicodedata
 
 router = APIRouter()
+RELATION_MODEL_ERROR = (
+    "The loaded NLP model does not provide the CHEMICAL and DISEASE labels "
+    "required for clinical relation extraction"
+)
 
 # Pydantic models
 class TextInput(BaseModel):
@@ -66,6 +71,101 @@ def get_nlp():
     if nlp is None:
         raise HTTPException(status_code=503, detail="NLP model not loaded")
     return nlp
+
+
+RELATION_PATTERNS = (
+    (re.compile(r"\b(?:treat(?:s|ed|ing)?|therap(?:y|ies|eutic)|trait(?:e|es|ent|er|ement|ements)|therap(?:ie|ies|eutique))\b"), "TREATS", 0.8),
+    (re.compile(r"\b(?:inhibit(?:s|ed|ing)?|block(?:s|ed|ing)?|suppress(?:es|ed|ing)?|inhib(?:e|er|ee|ees|es)|bloqu(?:e|er|ee))\b"), "INHIBITS", 0.75),
+    (re.compile(r"\b(?:activate(?:s|d|ing)?|stimulate(?:s|d|ing)?|induce(?:s|d|ing)?|activ(?:e|er|ee)|stimul(?:e|er|ee)|indui(?:t|re|sent))\b"), "ACTIVATES", 0.75),
+    (re.compile(r"\b(?:associate(?:s|d|ing)?|correlate(?:s|d|ing)?|link(?:s|ed|ing)?|associ(?:e|er|ee)|correl(?:e|er|ee)|liee?s?)\b"), "ASSOCIATED_WITH", 0.65),
+    (re.compile(r"\b(?:cause(?:s|d|ing)?|lead(?:s|ing)?\s+to|result(?:s|ed|ing)?\s+in|caus(?:e|er|ee)|entrain(?:e|er|ee)|provoqu(?:e|er|ee))\b"), "CAUSES", 0.7),
+    (re.compile(r"\b(?:reduce(?:s|d|ing)?|decrease(?:s|d|ing)?|lower(?:s|ed|ing)?|redui(?:t|re|sent)|diminu(?:e|er|ee)|abaiss(?:e|er|ee))\b"), "REDUCES", 0.75),
+    (re.compile(r"\b(?:increase(?:s|d|ing)?|elevate(?:s|d|ing)?|raise(?:s|d|ing)?|augment(?:e|er|ee)|elev(?:e|er|ee))\b"), "INCREASES", 0.75),
+)
+CLAUSE_BREAK = re.compile(r"[;.!?\n]|\b(?:whereas|however|but|mais|tandis\s+que|alors\s+que)\b")
+NEGATION = re.compile(
+    r"\b(?:not|no|never|without|cannot|fails?\s+to|failed\s+to|ne|pas|jamais|sans|aucun|aucune)\b|(?:n|can|doesn|didn)['’]t?\b",
+)
+
+
+def _entity_type(entity) -> str:
+    return ENTITY_TYPE_MAP.get(entity.label_, entity.label_)
+
+
+def relation_model_ready(nlp, doc=None) -> bool:
+    """Return whether the active NER can type both sides of TREATS safely."""
+    labels = []
+    try:
+        labels = list(nlp.get_pipe("ner").labels)
+    except (AttributeError, KeyError, ValueError):
+        if doc is not None:
+            labels = [entity.label_ for entity in doc.ents]
+    mapped = {ENTITY_TYPE_MAP.get(label, label) for label in labels}
+    return "DISEASE" in mapped and bool({"DRUG", "MOLECULE"} & mapped)
+
+
+def _require_relation_model(nlp, doc) -> None:
+    if not relation_model_ready(nlp, doc):
+        raise HTTPException(status_code=503, detail=RELATION_MODEL_ERROR)
+
+
+def _normalized(value: str) -> str:
+    return "".join(character for character in unicodedata.normalize("NFKD", value.lower())
+                   if not unicodedata.combining(character))
+
+
+def _relation_endpoints(first, second, predicate: str):
+    if predicate != "TREATS":
+        return first, second
+    first_type, second_type = _entity_type(first), _entity_type(second)
+    medicine_types = {"DRUG", "MOLECULE"}
+    if first_type in medicine_types and second_type == "DISEASE":
+        return first, second
+    if second_type in medicine_types and first_type == "DISEASE":
+        return second, first
+    return None
+
+
+def _extract_document_relations(doc, source_text: str) -> List[Relation]:
+    """Conservative pair extraction shared by both relation endpoints.
+
+    Provider NER determines the entities. This layer only retains an explicit,
+    non-negated indicator between two entities in the same clause. It does not
+    turn sentence-level co-occurrence into a clinical relation.
+    """
+    relations = []
+    entities = list(doc.ents)
+    for index, first in enumerate(entities):
+        for second in entities[index + 1:]:
+            if first.sent != second.sent:
+                continue
+            left, right = sorted((first, second), key=lambda entity: entity.start_char)
+            between = source_text[left.end_char:right.start_char]
+            normalized_between = _normalized(between)
+            if not normalized_between.strip() or CLAUSE_BREAK.search(normalized_between):
+                continue
+            matches = []
+            for pattern, predicate, confidence in RELATION_PATTERNS:
+                matches.extend((match.start(), match.end(), predicate, confidence)
+                               for match in pattern.finditer(normalized_between))
+            if not matches:
+                continue
+            start, _, predicate, confidence = max(matches, key=lambda item: item[0])
+            scope_start = max(0, start - 48)
+            if NEGATION.search(normalized_between[scope_start:start]):
+                continue
+            endpoints = _relation_endpoints(first, second, predicate)
+            if endpoints is None:
+                continue
+            subject, object_ = endpoints
+            relations.append(Relation(
+                subject=subject.text,
+                predicate=predicate,
+                object=object_.text,
+                confidence=confidence,
+                evidence_text=first.sent.text[:200],
+            ))
+    return relations
 
 @router.post("/entities", response_model=ExtractionResponse)
 async def extract_entities(input: TextInput):
@@ -146,58 +246,9 @@ async def extract_relations(input: TextInput):
     """
     nlp = get_nlp()
     doc = nlp(input.text)
+    _require_relation_model(nlp, doc)
     
-    relations = []
-    entities = list(doc.ents)
-    
-    # Simple relation extraction based on sentence proximity
-    for i, ent1 in enumerate(entities):
-        for ent2 in entities[i+1:]:
-            # Check if in same sentence
-            sent1 = ent1.sent
-            sent2 = ent2.sent
-            
-            if sent1 == sent2:
-                # Look for relation indicators
-                sent_text = sent1.text.lower()
-                
-                predicate = None
-                confidence = 0.6
-                
-                # Relation patterns
-                if any(w in sent_text for w in ['treat', 'therapy', 'therapeutic']):
-                    if ent1.label_ in ['CHEMICAL'] and ent2.label_ in ['DISEASE']:
-                        predicate = 'TREATS'
-                        confidence = 0.8
-                elif any(w in sent_text for w in ['inhibit', 'block', 'suppress']):
-                    predicate = 'INHIBITS'
-                    confidence = 0.75
-                elif any(w in sent_text for w in ['activate', 'stimulate', 'induce']):
-                    predicate = 'ACTIVATES'
-                    confidence = 0.75
-                elif any(w in sent_text for w in ['associate', 'correlate', 'link']):
-                    predicate = 'ASSOCIATED_WITH'
-                    confidence = 0.65
-                elif any(w in sent_text for w in ['cause', 'lead to', 'result in']):
-                    predicate = 'CAUSES'
-                    confidence = 0.7
-                elif any(w in sent_text for w in ['reduce', 'decrease', 'lower']):
-                    predicate = 'REDUCES'
-                    confidence = 0.75
-                elif any(w in sent_text for w in ['increase', 'elevate', 'raise']):
-                    predicate = 'INCREASES'
-                    confidence = 0.75
-                
-                if predicate:
-                    relations.append(Relation(
-                        subject=ent1.text,
-                        predicate=predicate,
-                        object=ent2.text,
-                        confidence=confidence,
-                        evidence_text=sent1.text[:200]
-                    ))
-    
-    return RelationResponse(relations=relations)
+    return RelationResponse(relations=_extract_document_relations(doc, input.text))
 
 @router.post("/full", response_model=FullExtractionResponse)
 async def extract_full(input: TextInput):
@@ -207,6 +258,7 @@ async def extract_full(input: TextInput):
     """
     nlp = get_nlp()
     doc = nlp(input.text)
+    _require_relation_model(nlp, doc)
     
     # Extract entities
     entities = []
@@ -228,28 +280,8 @@ async def extract_full(input: TextInput):
             umls_cui=umls_cui
         ))
     
-    # Extract relations (simplified)
-    relations = []
-    ents = list(doc.ents)
-    for i, ent1 in enumerate(ents):
-        for ent2 in ents[i+1:]:
-            if ent1.sent == ent2.sent:
-                sent_text = ent1.sent.text.lower()
-                for pattern, pred in [
-                    (['treat', 'therapy'], 'TREATS'),
-                    (['inhibit', 'block'], 'INHIBITS'),
-                    (['activate', 'stimulate'], 'ACTIVATES'),
-                    (['reduce', 'decrease'], 'REDUCES'),
-                ]:
-                    if any(w in sent_text for w in pattern):
-                        relations.append(Relation(
-                            subject=ent1.text,
-                            predicate=pred,
-                            object=ent2.text,
-                            confidence=0.7,
-                            evidence_text=ent1.sent.text[:150]
-                        ))
-                        break
+    # The full and relation-only formats share one conservative contract.
+    relations = _extract_document_relations(doc, input.text)
     
     # Evidence level classification
     text_lower = input.text.lower()

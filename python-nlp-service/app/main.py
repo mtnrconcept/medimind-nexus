@@ -69,9 +69,14 @@ async def root():
     return {
         "service": "MediMind NLP",
         "status": "running",
-        "model_loaded": nlp is not None
+        "model_loaded": nlp is not None,
+        "relation_extraction_ready": bool(nlp and extract.relation_model_ready(nlp)),
     }
 
 @app.get("/health")
 async def health():
-    return {"status": "healthy", "nlp_ready": nlp is not None}
+    return {
+        "status": "healthy",
+        "nlp_ready": nlp is not None,
+        "relation_extraction_ready": bool(nlp and extract.relation_model_ready(nlp)),
+    }

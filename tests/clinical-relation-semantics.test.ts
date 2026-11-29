@@ -130,3 +130,29 @@ test('combined prescribing in a source is not a demonstrated drug interaction',(
   const checked=readCells([row],[pair],{[pair.pairHash]:[src]})[pair.pairHash][0];
   assert.equal(checked.relationKind,'coadministration');assert.equal(checked.evidenceSupport,'contextual');
 });
+
+test('a retained PubMed excerpt on shingles alone cannot establish a relation for primary varicella', () => {
+  const abstract = 'Cette étude de synthèse porte uniquement sur le zona ophtalmique.';
+  const archived = { url: sourceUrl, title: 'Infections and immunosuppression', abstract };
+  const row = cell({ evidenceQuotes: [{ url: sourceUrl, quote: abstract, support: 'direct' }] });
+  const checked = readCells([row], [clinicalPair], { [clinicalPair.pairHash]: [archived] });
+  assert.deepEqual(checked[clinicalPair.pairHash], []);
+});
+
+test('prednisone used only as a dose equivalent cannot support a molecule-specific link', () => {
+  const [pair] = buildPairCandidates([{ name: 'Varicelle', type: 'pathology' }, { name: 'Prednisone', type: 'medication' }]);
+  const equivalent = 'The corticosteroid exposure was converted to the equivalent of 2 mg/kg per day of prednisone.';
+  const exposure = 'The study separately recorded participants receiving oral prednisone before the onset of chickenpox.';
+  const source = { url: sourceUrl, title: 'Corticosteroid exposure and chickenpox', abstract: equivalent + ' ' + exposure };
+  const check = (passages: string[], abstract = source.abstract) => readCells([{ pairHash: pair.pairHash, links: [{
+    from: pair.left.name, fromType: pair.left.type, to: pair.right.name, toType: pair.right.type,
+    relationship: 'Association étudiée', evidence: 'Une exposition spécifique est proposée.', relationKind: 'association',
+    context: { condition: 'same', route: 'same' }, webSources: [sourceUrl],
+    evidenceQuotes: passages.map(quote => ({ url: sourceUrl, quote, support: 'direct' })),
+  }] }], [pair], { [pair.pairHash]: [{ ...source, abstract }] })[pair.pairHash];
+  assert.deepEqual(check([equivalent]), []);
+  assert.deepEqual(check([equivalent, exposure])[0]?.evidenceQuotes?.map(item => item.quote), [exposure]);
+  assert.equal(check([equivalent + ' ' + exposure]).length, 1);
+  const clipped = 'prednisone. Incidence of complications was recorded.';
+  assert.deepEqual(check([clipped], 'Exposure was recorded in equivalent doses of ' + clipped), []);
+});

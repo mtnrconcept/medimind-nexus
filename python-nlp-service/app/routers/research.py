@@ -3,18 +3,23 @@ Deep Research Router
 Performs advanced medical research using PubMed and AI analysis.
 """
 
-from fastapi import APIRouter, HTTPException, Depends
-from pydantic import BaseModel, Field
-from typing import List, Optional, Dict, Any
+from dataclasses import asdict
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, StringConstraints
+from typing import Annotated, Any, Dict, List, Literal, Optional
 import os
 from Bio import Entrez
 import json
-from ..services.ai_client import call_ai
+import re
+from ..services.ai_client import AICallMetrics, AIProviderError, call_ai
 
 router = APIRouter()
 
 # Configure Entrez
 Entrez.email = "medimind-nexus@example.com"  # Should be configurable
+
+NonBlankText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
 
 class WebSource(BaseModel):
     title: str
@@ -24,11 +29,11 @@ class WebSource(BaseModel):
     year: Optional[str] = None
 
 class PathologyMatch(BaseModel):
-    name: str
+    name: NonBlankText
     icdCode: Optional[str] = None
-    confidence: str = Field(..., description="'high' | 'medium' | 'low'")
+    confidence: Literal["high", "medium", "low"]
     matchedSymptoms: List[str]
-    description: str
+    description: NonBlankText
     severity: Optional[str] = None
     treatmentSuggestions: Optional[List[str]] = None
     sources: List[WebSource] = []
@@ -37,8 +42,8 @@ class PathologyMatch(BaseModel):
 
 class DeepResearchResult(BaseModel):
     pathologies: List[PathologyMatch]
-    summary: str
-    differentialDiagnosis: str
+    summary: NonBlankText
+    differentialDiagnosis: NonBlankText
     redFlags: List[str]
     recommendedTests: List[str]
     webSourcesCount: int
@@ -91,14 +96,14 @@ async def search_pubmed(query: str, max_results: int = 5) -> List[WebSource]:
                         journal=journal,
                         year=year
                     ))
-                except Exception as e:
-                    print(f"Error parsing article: {e}")
+                except Exception:
+                    print("Could not parse PubMed record")
                     continue
                     
         return sources
 
-    except Exception as e:
-        print(f"PubMed search error: {e}")
+    except Exception:
+        print("PubMed search unavailable")
         return []
 
 @router.post("/deep", response_model=Dict[str, Any])
@@ -109,6 +114,7 @@ async def perform_deep_research(input: ResearchInput):
     2. Analyze with OpenAI through the shared clinical route
     3. Return structured differential diagnosis
     """
+    metrics = AICallMetrics()
     try:
         if not input.symptomNames:
             raise HTTPException(status_code=400, detail="No symptoms provided")
@@ -116,7 +122,6 @@ async def perform_deep_research(input: ResearchInput):
         # 1. PubMed Search
         symptom_query = " AND ".join(input.symptomNames)
         pubmed_query = f"{symptom_query} diagnosis differential"
-        print(f"Searching PubMed: {pubmed_query}")
         
         sources = await search_pubmed(pubmed_query, max_results=10)
         
@@ -188,39 +193,41 @@ Reply in JSON only.
             user_prompt=user_prompt,
             model=os.getenv("OPENAI_MODEL", "gpt-5.5"),
             max_tokens=4096,
-            temperature=0.3
+            temperature=0.3,
+            metrics=metrics,
         )
         
+        metrics.outcome = "invalid_report"
         content = ai_response.text
         print(f"AI Response received from {ai_response.provider} ({ai_response.model})")
         
-        # Parse JSON
+        # Accept a single JSON object or a single fenced JSON object.
+        # Missing safety fields must not turn into apparently empty findings.
+        fenced = re.fullmatch(r"```(?:json)?\s*\n(.*?)\n```", content.strip(), re.IGNORECASE | re.DOTALL)
         try:
-            # Try to find JSON block if wrapped in text
-            json_start = content.find('{')
-            json_end = content.rfind('}') + 1
-            if json_start >= 0 and json_end > json_start:
-                json_str = content[json_start:json_end]
-                result_data = json.loads(json_str)
-            else:
-                result_data = json.loads(content)
-                
-            # Add stats
+            result_data = json.loads(fenced.group(1) if fenced else content)
+            if not isinstance(result_data, dict):
+                raise ValueError("Expected a report object")
             result_data["webSourcesCount"] = len(sources)
-            
-            return {
-                "result": result_data,
-                "context": {
-                    "symptomsAnalyzed": len(input.symptomNames),
-                    "pubmedSources": len(sources)
-                }
-            }
-            
-        except json.JSONDecodeError as e:
-            print(f"JSON Parse Error: {e}")
-            print(f"Content received: {content[:500]}...")
-            raise HTTPException(status_code=500, detail="Failed to parse AI response")
+            DeepResearchResult.model_validate(result_data, strict=True)
+        except ValueError:
+            raise HTTPException(status_code=502, detail="Incomplete or invalid research report") from None
 
-    except Exception as e:
-        print(f"Deep Research Error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
+        metrics.outcome = "schema_valid"
+        return {
+            "result": result_data,
+            "context": {
+                "symptomsAnalyzed": len(input.symptomNames),
+                "pubmedSources": len(sources),
+            },
+        }
+
+    except HTTPException:
+        raise
+    except AIProviderError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from None
+    except Exception:
+        raise HTTPException(status_code=500, detail="Deep research failed") from None
+    finally:
+        if metrics.model is not None:
+            print(json.dumps({"event": "ai_evaluation", "tool": "research/deep", **asdict(metrics)}))

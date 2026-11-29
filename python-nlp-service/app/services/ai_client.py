@@ -8,6 +8,8 @@ provider, clinical routing by risk, and no browser-exposed provider keys.
 from dataclasses import dataclass
 import inspect
 import os
+import re
+from time import monotonic
 from typing import Any, Callable, Dict, Iterable, Optional
 
 import httpx
@@ -29,6 +31,52 @@ class AIResponse:
     model: str
     reasoning_effort: str
     clinical_route: str
+
+
+@dataclass
+class AICallMetrics:
+    """Transport measurements for one generation; never carry input or output text."""
+
+    model: Optional[str] = None
+    reasoning_effort: Optional[str] = None
+    provider_ms: Optional[int] = None
+    input_tokens: Optional[int] = None
+    output_tokens: Optional[int] = None
+    cached_tokens: Optional[int] = None
+    cache_write_tokens: Optional[int] = None
+    cache_write_30m_tokens: Optional[int] = None
+    cache_write_12h_tokens: Optional[int] = None
+    service_tier: Optional[str] = None
+    outcome: str = "upstream_error"
+
+    def record_response(self, data: Any) -> None:
+        if not isinstance(data, dict):
+            return
+        # Accept only known billing tiers and model identifiers; never echo payload values.
+        model = data.get("model")
+        if isinstance(model, str) and re.fullmatch(r"(?:gpt-|o[134](?:-|$))[a-zA-Z0-9._-]{0,96}", model):
+            self.model = model
+        tier = data.get("service_tier")
+        if tier in ("default", "flex", "priority", "fast", "ultrafast", "scale"):
+            self.service_tier = tier
+        if data.get("status") == "incomplete":
+            self.outcome = "incomplete"
+
+        def token_count(fields, key):
+            value = fields.get(key) if isinstance(fields, dict) else None
+            return value if type(value) is int and value >= 0 else None
+
+        usage = data.get("usage")
+        if isinstance(usage, dict):
+            self.input_tokens = token_count(usage, "input_tokens")
+            self.output_tokens = token_count(usage, "output_tokens")
+            details = usage.get("input_tokens_details")
+            if isinstance(details, dict):
+                self.cached_tokens = token_count(details, "cached_tokens")
+                self.cache_write_tokens = token_count(details, "cache_write_tokens")
+                writes = details.get("cache_write_tokens_details")
+                self.cache_write_30m_tokens = token_count(writes, "ttl_30m_tokens")
+                self.cache_write_12h_tokens = token_count(writes, "ttl_12h_tokens")
 
 
 @dataclass
@@ -192,33 +240,49 @@ def _supports_reasoning(model: str) -> bool:
     return normalized.startswith(("gpt-5", "gpt.5", "o1", "o3", "o4"))
 
 
-def _extract_response_text(data: Dict[str, Any]) -> str:
-    output_text = data.get("output_text")
-    if isinstance(output_text, str):
-        return output_text
+class AIProviderError(RuntimeError):
+    """Safe upstream failure. Messages must contain no response or prompt text."""
 
+
+def _completed_response_text(data: Any) -> str:
+    if not isinstance(data, dict):
+        raise AIProviderError("OpenAI returned an invalid response")
+    status = data.get("status")
+    if status == "incomplete":
+        details = data.get("incomplete_details")
+        reason = details.get("reason") if isinstance(details, dict) else None
+        if reason == "max_output_tokens":
+            raise AIProviderError("OpenAI response reached its output limit")
+        raise AIProviderError("OpenAI response is incomplete")
+    if status != "completed" or data.get("error") is not None:
+        raise AIProviderError("OpenAI generation did not complete")
+
+    # The raw REST API supplies typed output items. Never consume reasoning,
+    # tool results, refused messages, or partial text as a final answer.
     chunks = []
     output = data.get("output")
-    if not isinstance(output, list):
-        return ""
-
-    for item in output:
-        if not isinstance(item, dict):
-            continue
-
-        content = item.get("content")
-        if not isinstance(content, list):
-            continue
-
-        for part in content:
-            if not isinstance(part, dict):
+    if isinstance(output, list):
+        for item in output:
+            if not isinstance(item, dict) or item.get("type") != "message":
                 continue
-
-            text = part.get("text")
-            if isinstance(text, str):
-                chunks.append(text)
-
-    return "".join(chunks)
+            if item.get("role") != "assistant" or item.get("status") != "completed":
+                raise AIProviderError("OpenAI returned an unfinished message")
+            parts = item.get("content")
+            if not isinstance(parts, list):
+                raise AIProviderError("OpenAI returned an invalid message")
+            for part in parts:
+                if not isinstance(part, dict):
+                    raise AIProviderError("OpenAI returned an invalid content part")
+                if part.get("type") == "refusal":
+                    raise AIProviderError("OpenAI declined the request")
+                if part.get("type") == "output_text" and isinstance(part.get("text"), str):
+                    chunks.append(part["text"])
+        text = "".join(chunks)
+    else:
+        text = data.get("output_text")
+    if not isinstance(text, str) or not text.strip():
+        raise AIProviderError("OpenAI returned no final answer text")
+    return text
 
 
 async def _maybe_call_chunk(on_chunk: Callable[[str], Any], text: str) -> None:
@@ -234,6 +298,7 @@ async def call_ai(
     max_tokens: int = 4000,
     temperature: float = 0.7,
     timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
+    metrics: Optional[AICallMetrics] = None,
 ) -> AIResponse:
     """
     Call OpenAI using the server-side OPENAI_API_KEY.
@@ -270,25 +335,35 @@ async def call_ai(
         f"reasoning={route.reasoning_effort}"
     )
 
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        response = await client.post(
-            OPENAI_RESPONSES_URL,
-            headers={
-                "Authorization": f"Bearer {api_key}",
-                "Content-Type": "application/json",
-            },
-            json=body,
-        )
+    if metrics is not None:
+        metrics.model = route.model
+        metrics.reasoning_effort = route.reasoning_effort
+    started_at = monotonic()
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            response = await client.post(
+                OPENAI_RESPONSES_URL,
+                headers={
+                    "Authorization": f"Bearer {api_key}",
+                    "Content-Type": "application/json",
+                },
+                json=body,
+            )
+    except httpx.HTTPError as exc:
+        raise AIProviderError("OpenAI request could not be completed") from exc
+    finally:
+        if metrics is not None:
+            metrics.provider_ms = round((monotonic() - started_at) * 1000)
 
-    if response.status_code >= 400:
-        raise Exception(f"OpenAI Responses request failed ({response.status_code}): {response.text}")
-
-    data = response.json()
-    text = _extract_response_text(data)
-    if not text.strip():
-        status = data.get("status", "unknown")
-        details = data.get("incomplete_details", "no text output")
-        raise Exception(f"OpenAI returned an empty response (status: {status}, reason: {details})")
+    if not response.is_success:
+        raise AIProviderError(f"OpenAI request failed (HTTP {response.status_code})")
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise AIProviderError("OpenAI returned an invalid response") from exc
+    if metrics is not None:
+        metrics.record_response(data)
+    text = _completed_response_text(data)
 
     return AIResponse(
         text=text,

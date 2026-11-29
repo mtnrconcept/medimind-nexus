@@ -1,4 +1,5 @@
-import { medicalSearchTerms, medicalSearchScope } from '../_shared/medical-terminology.ts';
+import { includesChickenpox, mentionsChickenpox, outsideHumanChickenpoxScope } from './citation-scope.ts';
+import { medicalSearchTerms, medicalSearchScope, normalizeSearchText } from '../_shared/medical-terminology.ts';
 import type { PairCandidate } from './analysis-utils.ts';
 
 export type LiteratureStatus = 'matched' | 'empty' | 'unavailable';
@@ -11,10 +12,30 @@ export interface PairResearchResult {
   query: string; status: LiteratureStatus; articles: LiteratureArticle[];
   providers: LiteratureProviderStatus[]; retrievedAt: string; scopeNotes?: string[];
 }
+const quoteTerm = (value: string) => '"' + value.replace(/["\\[\]{}|<>]/g, ' ').replace(/\s+/g, ' ').trim() + '"';
 export function buildPairSearchQuery(pair: PairCandidate): string {
-  const term = (value: string) => '"' + value.replace(/["\\[\]{}|<>]/g, ' ').replace(/\s+/g, ' ').trim() + '"';
-  const side = (entity: PairCandidate['left']) => '(' + medicalSearchTerms(entity).map(term).join(' OR ') + ')';
+  const side = (entity: PairCandidate['left']) => '(' + medicalSearchTerms(entity).map(quoteTerm).join(' OR ') + ')';
   return side(pair.left) + ' AND ' + side(pair.right);
+}
+
+function chickenpoxMedicationTerms(pair: PairCandidate): string[] {
+  const entities = [pair.left, pair.right];
+  const medication = entities.find(entity => entity.type === 'medication');
+  // Keep narrower imported conditions (e.g. post-varicella complications) in their original queries.
+  if (!medication || !entities.some(entity => entity.type === 'pathology' &&
+    medicalSearchTerms(entity).some(term => /^(varicella|chickenpox)$/i.test(term)))) return [];
+  return medicalSearchTerms(medication);
+}
+
+function rankChickenpoxCandidates(articles: LiteratureArticle[], drugTerms: string[]): LiteratureArticle[] {
+  const normalizedTerms = drugTerms.map(normalizeSearchText).filter(Boolean);
+  const mentionsBoth = (article: LiteratureArticle) => {
+    const words = ' ' + normalizeSearchText(article.title + ' ' + article.abstract) + ' ';
+    return mentionsChickenpox(article.title) && normalizedTerms.some(term => words.includes(' ' + term + ' '));
+  };
+  // Preserve provider relevance order inside each group. A mention does not establish an indication or exposure.
+  return articles.map(article => ({ article, both: mentionsBoth(article) }))
+    .sort((a, b) => Number(b.both) - Number(a.both)).map(row => row.article);
 }
 function plain(value: string): string {
   return value.replace(/<[^>]*>/g, ' ').replace(/&(?:#(x[0-9a-f]+|[0-9]+)|([a-z]+));/gi, (_all, numeric: string, name: string) => {
@@ -141,17 +162,30 @@ export function createLiteratureSearch(options: { apiKey?: string; fetcher?: typ
     const query = typeof pair === 'string' ? pair : buildPairSearchQuery(pair);
     const providers: LiteratureProviderStatus[] = [];
     const limit = Number.isFinite(requestedLimit) ? Math.max(1, Math.min(8, Math.floor(requestedLimit))) : 5;
+    const primaryVaricella = typeof pair !== 'string' && includesChickenpox(pair);
+    const drugTerms = typeof pair === 'string' ? [] : chickenpoxMedicationTerms(pair);
+    const focused = drugTerms.length > 0;
+    const terms = drugTerms.map(quoteTerm);
+    const pubmedQuery = focused ? '("chickenpox"[Title] OR "varicella"[Title]) AND (' +
+      terms.map(term => term + '[Title/Abstract]').join(' OR ') + ')' : query;
+    const europeQuery = focused ? '(TITLE:"chickenpox" OR TITLE:"varicella") AND (' +
+      terms.map(term => 'TITLE:' + term + ' OR ABSTRACT:' + term).join(' OR ') + ')' : query;
+    const poolLimit = focused ? Math.min(8, limit * 3) : limit;
+    const searches: [string, typeof pubmed, string][] = [['PubMed', pubmed, pubmedQuery], ['Europe PMC', europePmc, europeQuery]];
+    if (focused) searches.push(['Europe PMC', europePmc, query]);
     let articles: LiteratureArticle[] = [];
-    for (const [name, search] of [['PubMed', pubmed], ['Europe PMC', europePmc]] as const) {
+    for (const [name, search, providerQuery] of searches) {
       try {
-        const result = await search(query, limit);
-        providers.push({ name, status: result.articles.length ? 'matched' : 'empty', count: result.count, query: result.query });
-        articles = result.articles;
+        const result = await search(providerQuery, poolLimit);
+        articles = primaryVaricella ? result.articles.filter(article => !outsideHumanChickenpoxScope(article.title)) : result.articles;
+        if (focused) articles = rankChickenpoxCandidates(articles, drugTerms).slice(0, limit);
+        providers.push({ name, status: articles.length ? 'matched' : 'empty', count: result.count, query: result.query });
         if (articles.length) break;
       } catch (error) {
         // Do not log requests, API keys, abstracts or exception objects.
         const message = error instanceof Error && /^Source (HTTP \d{3}|timeout)$/.test(error.message) ? error.message : 'Réponse scientifique indisponible ou invalide';
         providers.push({ name, status: 'unavailable', error: message });
+        if (name === 'Europe PMC') break; // Broaden an empty search, never retry an outage with a different query.
       }
     }
     const scopeNotes = typeof pair === 'string' ? [] : [pair.left,pair.right].map(medicalSearchScope).filter(s => s.broadened).map(s => s.note);

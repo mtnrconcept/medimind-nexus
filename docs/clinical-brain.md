@@ -18,14 +18,14 @@ The LLM is not the source of truth. It synthesizes evidence that must first come
 The shared modules are:
 
 - `supabase/functions/_shared/clinical-brain.ts`: risk detection, task profiling, model routing and safety contract.
-- `supabase/functions/_shared/ai-client.ts`: automatic clinical-brain application for `callAI` and `streamAI`.
+- `supabase/functions/_shared/ai-client.ts`: clinical routing for direct, streamed and background generation.
 
 Default routing:
 
-- `simple_lookup`, low risk: `gpt-5.4-mini`, low reasoning, short timeout.
-- `official_label_summary`, `known_interaction`, `treatment_general`: standard clinical model, medium/high reasoning.
+- `simple_lookup` at low risk uses `gpt-6-luna` with low reasoning. Explicit bounded pair research also uses Luna and requires final review.
+- `official_label_summary`, `known_interaction`, `treatment_general`: standard clinical model (`gpt-6.1-sol` by default), medium/high reasoning.
 - `suspected_interaction`: standard clinical model, medium/high reasoning based on evidence and risk.
-- `polypharmacy`, `treatment_complex`, `final_safety_review`, critical risk or dense graph: strongest configured clinical model, high/xhigh reasoning and longer timeout.
+- `polypharmacy`, `treatment_complex`, `final_safety_review`, critical risk or dense graph: the configured clinical review route. The default `gpt-5.6-sol` uses high reasoning. Direct calls have a 120-second transport ceiling.
 
 Any clinical prompt routed through the shared AI client receives the clinical safety contract unless the caller passes `skipClinicalBrain: true`. Callers can improve routing with `clinicalTask`, `clinicalInput`, `clinicalRiskAssessment`, `elementCount`, `hasExternalEvidence` and `enforceClinicalContract`.
 
@@ -35,9 +35,9 @@ Environment overrides:
 - `OPENAI_CLINICAL_STANDARD_MODEL`
 - `OPENAI_CLINICAL_CRITICAL_MODEL`
 - `OPENAI_CLINICAL_FINAL_REVIEW_MODEL`
-- fallback: `OPENAI_MODEL`
+- `OPENAI_MODEL` supplies a transport default when no route or caller selects a model.
 
-The production secret `OPENAI_API_KEY` remains read only by Supabase Edge Functions.
+Both the Edge client and the Python research service read `OPENAI_API_KEY` server-side. The Python service has its own model configuration. See the [tool inventory and evaluation results](ai-tool-evaluation.md).
 
 ## Risk flags
 
