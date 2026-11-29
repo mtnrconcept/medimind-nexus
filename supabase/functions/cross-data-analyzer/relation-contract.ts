@@ -1,4 +1,4 @@
-import { includesChickenpox, includesPrednisone, onlyMentionsReactivation, onlyPrednisoneEquivalent } from './citation-scope.ts';
+import { includesChickenpox, includesPrednisone, outsideHumanChickenpoxScope, onlyPrednisoneEquivalent } from './citation-scope.ts';
 import type { CausalLink, PairCandidate } from './analysis-utils.ts';
 
 export const RELATION_ENGINE_VERSION = 2;
@@ -67,7 +67,7 @@ export function validateRelationEvidence(raw: unknown, normalized: CausalLink, p
     const item = value as Record<string,unknown>;
     const source = permitted.get(text(item.url));
     const passage = text(item.quote);
-    if (primaryVaricella && source && (onlyMentionsReactivation(source.title) || onlyMentionsReactivation(passage))) continue;
+    if (primaryVaricella && source && (outsideHumanChickenpoxScope(source.title) || outsideHumanChickenpoxScope(passage))) continue;
     if (!source?.abstract || passage.length < 30 || passage.length > 900 ||
         !['direct','contextual'].includes(String(item.support)) || !key(source.abstract).includes(key(passage))) continue;
     if (concernsPrednisone && (onlyPrednisoneEquivalent(passage) || onlyPrednisoneEquivalent(source.abstract))) continue;

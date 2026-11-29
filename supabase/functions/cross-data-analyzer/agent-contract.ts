@@ -1,4 +1,4 @@
-import { includesChickenpox, includesPrednisone, onlyPrednisoneEquivalent, onlyMentionsReactivation, mentionsChickenpox } from './citation-scope.ts';
+import { includesChickenpox, includesPrednisone, onlyPrednisoneEquivalent, outsideHumanChickenpoxScope, mentionsChickenpox } from './citation-scope.ts';
 import { normalizeMedicalName, typedElementKey, type CausalLink, type PairAssessment, type PairCandidate, type SelectedElement } from './analysis-utils.ts';
 import { RELATION_ENGINE_VERSION, RELATION_KINDS, INTERACTION_EFFECTS, normalizeInteractionEffect, relationPresentation, type RelationKind } from './relation-contract.ts';
 import { MEDICORE_REVIEW_MODEL } from '../_shared/clinical-brain.ts';
@@ -73,7 +73,7 @@ const sourceUrls = (raw: unknown, allowed: Set<string>) => [...new Set((Array.is
 // Native web traces sometimes contain only a URL. Without a title, the scope cannot be checked.
 function chickenpoxSourceUrls(sources: AgentSource[]): Set<string> {
   return new Set(sources.filter(s => !/^https?:\/\//i.test(s.title) && s.title !== new URL(s.url).hostname &&
-    !onlyMentionsReactivation(s.title)).map(s => s.url));
+    !outsideHumanChickenpoxScope(s.title)).map(s => s.url));
 }
 
 function validKind(kind: RelationKind, from: SelectedElement, to: SelectedElement): boolean {

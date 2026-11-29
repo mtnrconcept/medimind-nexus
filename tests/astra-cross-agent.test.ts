@@ -230,6 +230,7 @@ test('varicella directions and edges cannot cite a reactivation-only title even 
     ['Varicella without complication', [reactivation], []],
     ['Varicelle', [reactivation, primary], [primary.url]],
     ['Chickenpox', [{ ...reactivation, title: 'Herpes zoster caused by varicella-zoster virus' }], []],
+    ['Varicelle', [{ ...reactivation, title: 'Simian varicella virus in a model of varicella' }], []],
     ['Zona', [reactivation], [reactivation.url]],
   ] as const) {
     const [pair] = buildPairCandidates([{ name: condition, type: 'pathology' }, { name: 'Prednisone', type: 'medication' }]);

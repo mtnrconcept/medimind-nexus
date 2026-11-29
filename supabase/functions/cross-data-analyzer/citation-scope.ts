@@ -20,9 +20,11 @@ export function mentionsChickenpox(text: string): boolean {
 }
 
 /** A scope conflict can rule a citation out. Passing this test cannot establish relevance. */
-export function onlyMentionsReactivation(title: string): boolean {
+export function outsideHumanChickenpoxScope(title: string): boolean {
   // Vaccination history in a zoster title does not identify primary chickenpox as the illness studied.
   const words = diseaseWords(title).replace(/\b(?:varicella|varicelle|chicken ?pox) vaccin(?:e|es|ation|ations)\b/g, 'vaccine');
+  // A simian varicella virus study cannot itself establish a human chickenpox relation.
+  if (/\bsimian varicella virus\b/.test(words)) return true;
   return /\b(?:zoster|zona|shingles|ramsay hunt|reactivation of (?:the )?vzv|vzv reactivation)\b/.test(words) &&
     !chickenpox.test(words);
 }

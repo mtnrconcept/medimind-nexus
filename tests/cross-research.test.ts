@@ -109,15 +109,15 @@ test('historical empty matrices cannot display a perfect score', () => {
 
 test('a chickenpox pair skips Ramsay Hunt hits and checks Europe PMC for in-scope articles', async () => {
   const [requested] = buildPairCandidates([{ name: 'Varicelle', type: 'pathology' }, { name: 'Prednisone', type: 'medication' }]);
-  const fallback = ['Varicella-zoster ophthalmicus.', 'Chickenpox and shingles: a comparative study.'];
+  const fallback = ['Varicella-zoster ophthalmicus.', 'Chickenpox and shingles: a comparative study.', 'Simian varicella virus in a model of varicella'];
   const search = createLiteratureSearch({ intervalMs: 0, fetcher: async url => {
     if (String(url).includes('esearch')) return Response.json({ esearchresult: { count: '1', idlist: ['11459884'] } });
     if (String(url).includes('efetch')) return new Response('<PubmedArticle><PMID>11459884</PMID><ArticleTitle>Ramsay Hunt syndrome.</ArticleTitle></PubmedArticle>');
-    return Response.json({ hitCount: 2, resultList: { result: fallback.map((title, i) => ({ source: 'MED', id: String(i + 1), title })) } });
+    return Response.json({ hitCount: fallback.length, resultList: { result: fallback.map((title, i) => ({ source: 'MED', id: String(i + 1), title })) } });
   }});
   const result = await search(requested);
   assert.deepEqual(result.articles.map(a => a.title), [fallback[1]]);
-  assert.deepEqual(result.providers.map(p => [p.name, p.status, p.count]), [['PubMed', 'empty', 1], ['Europe PMC', 'matched', 2]]);
+  assert.deepEqual(result.providers.map(p => [p.name, p.status, p.count]), [['PubMed', 'empty', 1], ['Europe PMC', 'matched', fallback.length]]);
 });
 
 test('PubMed retrieves a bounded pool before choosing literature on primary chickenpox and the selected drug', async () => {
@@ -147,7 +147,7 @@ test('PubMed retrieves a bounded pool before choosing literature on primary chic
   assert.match(result.providers[0].query!, /"prednisone"\[Title\/Abstract\]/i);
 });
 
-test('Europe PMC receives its own broad query when the focused PubMed search is empty', async () => {
+test('Europe PMC first uses native fields and broadens once if its focused search returns no article', async () => {
   const [requested] = buildPairCandidates([{ name: 'Varicelle', type: 'pathology' }, { name: 'Acyclovir', type: 'medication' }]);
   const search = createLiteratureSearch({ intervalMs: 0, fetcher: async input => {
     const url = new URL(String(input));
@@ -155,9 +155,25 @@ test('Europe PMC receives its own broad query when the focused PubMed search is 
     const query = url.searchParams.get('query')!;
     assert.doesNotMatch(query, /\[Title/);
     assert.match(query, /aciclovir/i);
+    if (query.includes('TITLE:')) return Response.json(emptyPmc);
     return Response.json({ hitCount: 1, resultList: { result: [{ source: 'MED', id: '4', title: 'Acyclovir for chickenpox' }] } });
   }});
   const result = await search(requested, 2);
   assert.equal(result.articles[0]?.provider, 'Europe PMC');
   assert.match(result.providers[0].query!, /\[Title\/Abstract\]/);
+  assert.deepEqual(result.providers.map(p => p.status), ['empty', 'empty', 'matched']);
+  assert.match(result.providers[1].query!, /ABSTRACT:"aciclovir"/);
+  assert.doesNotMatch(result.providers[2].query!, /ABSTRACT:/);
+});
+
+test('an unavailable Europe PMC server is not called twice for the same pair', async () => {
+  const [requested] = buildPairCandidates([{ name: 'Varicelle', type: 'pathology' }, { name: 'Acyclovir', type: 'medication' }]);
+  let attempts = 0;
+  const search = createLiteratureSearch({ intervalMs: 0, fetcher: async () => {
+    attempts++;
+    return new Response(null, { status: 503 });
+  }});
+  const result = await search(requested, 3);
+  assert.equal(attempts, 2);
+  assert.equal(result.status, 'unavailable');
 });
