@@ -198,12 +198,6 @@ function startBackgroundJob(
   startBackgroundJobMonitor({ supabase, supabaseUrl, serviceRoleKey, functionName: FUNCTION_NAME }, jobId);
 }
 
-async function searchPubMed(query: string, maxResults = 5, _apiKey?: string): Promise<PubMedArticle[]> {
-  const result = await searchLiterature(query, maxResults);
-  if (result.status === 'unavailable') throw new Error('Recherche bibliographique indisponible. Aucune conclusion négative ne peut être tirée.');
-  return result.articles;
-}
-
 function buildDeterministicAnalysis(
   selectedElements: SelectedElement[],
   evidenceLinks: CausalLink[],
@@ -1061,34 +1055,14 @@ serve(async (req) => {
       `[CrossDataAnalyzer] ${coveredPairHashes.length}/${allPairHashes.length} paires couvertes; ${pairsToAudit.length} paires nouvelles a auditer.`,
     );
 
-    const webSearchQueries = [...new Set(pairsToAudit.map(buildPairSearchQuery))];
-    console.log(
-      `[CrossDataAnalyzer] Recherche externe limitee au delta: ${webSearchQueries.length} requete(s).`,
-    );
-
-    if (webSearchQueries.length === 0 && pairsToAudit.length > 0) {
-      for (const p of pathologies) webSearchQueries.push(`${p.name} causes symptômes traitements`);
-      for (const s of symptoms) webSearchQueries.push(`${s.name} causes pathologies associées`);
-      for (const t of treatments) webSearchQueries.push(`${t.name} effets secondaires interactions indications`);
-      for (const m of medications) webSearchQueries.push(`${m.name} indications contre-indications effets secondaires`);
-    }
-
-    // Limiter les recherches externes pour garder la fonction dans le budget interactif.
-    const limitedQueries = webSearchQueries.slice(0, MAX_PUBMED_QUERIES);
-
-    console.log('[CrossDataAnalyzer] Requêtes bibliographiques :', limitedQueries.length);
-
-    // Exécuter les recherches PubMed en parallèle
-    const ncbiApiKey = Deno.env.get("NCBI_API_KEY");
-    const webResearchResults = await Promise.all(
-      limitedQueries.map(async (query) => {
-        const articles = await searchPubMed(query, 3, ncbiApiKey);
-        return {
-          query,
-          articles
-        };
-      })
-    );
+    const pairsByQuery = new Map(pairsToAudit.map(pair => [buildPairSearchQuery(pair), pair]));
+    const limitedPairs = [...pairsByQuery.values()].slice(0, MAX_PUBMED_QUERIES);
+    console.log('[CrossDataAnalyzer] Requêtes bibliographiques :', limitedPairs.length);
+    const webResearchResults = await Promise.all(limitedPairs.map(async pair => {
+      const { query, status, articles } = await searchLiterature(pair, 3);
+      if (status === 'unavailable') throw new Error('Recherche bibliographique indisponible. Aucune conclusion négative ne peut être tirée.');
+      return { query, articles };
+    }));
     await updateAnalysisJob(supabase, runJob ? jobId : undefined, {
       progress_percentage: 45,
       progress_message: 'Recherche PubMed et preuves externes recuperees.',

@@ -1,3 +1,4 @@
+import { includesChickenpox, onlyMentionsReactivation } from './citation-scope.ts';
 import { medicalSearchTerms, medicalSearchScope } from '../_shared/medical-terminology.ts';
 import type { PairCandidate } from './analysis-utils.ts';
 
@@ -141,12 +142,13 @@ export function createLiteratureSearch(options: { apiKey?: string; fetcher?: typ
     const query = typeof pair === 'string' ? pair : buildPairSearchQuery(pair);
     const providers: LiteratureProviderStatus[] = [];
     const limit = Number.isFinite(requestedLimit) ? Math.max(1, Math.min(8, Math.floor(requestedLimit))) : 5;
+    const primaryVaricella = typeof pair !== 'string' && includesChickenpox(pair);
     let articles: LiteratureArticle[] = [];
     for (const [name, search] of [['PubMed', pubmed], ['Europe PMC', europePmc]] as const) {
       try {
         const result = await search(query, limit);
-        providers.push({ name, status: result.articles.length ? 'matched' : 'empty', count: result.count, query: result.query });
-        articles = result.articles;
+        articles = primaryVaricella ? result.articles.filter(article => !onlyMentionsReactivation(article.title)) : result.articles;
+        providers.push({ name, status: articles.length ? 'matched' : 'empty', count: result.count, query: result.query });
         if (articles.length) break;
       } catch (error) {
         // Do not log requests, API keys, abstracts or exception objects.

@@ -130,3 +130,11 @@ test('combined prescribing in a source is not a demonstrated drug interaction',(
   const checked=readCells([row],[pair],{[pair.pairHash]:[src]})[pair.pairHash][0];
   assert.equal(checked.relationKind,'coadministration');assert.equal(checked.evidenceSupport,'contextual');
 });
+
+test('a retained PubMed excerpt on shingles alone cannot establish a relation for primary varicella', () => {
+  const abstract = 'Cette étude de synthèse porte uniquement sur le zona ophtalmique.';
+  const archived = { url: sourceUrl, title: 'Infections and immunosuppression', abstract };
+  const row = cell({ evidenceQuotes: [{ url: sourceUrl, quote: abstract, support: 'direct' }] });
+  const checked = readCells([row], [clinicalPair], { [clinicalPair.pairHash]: [archived] });
+  assert.deepEqual(checked[clinicalPair.pairHash], []);
+});

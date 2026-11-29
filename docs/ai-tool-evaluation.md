@@ -63,3 +63,20 @@ Depuis la racine du dépôt, avec les dépendances Node et les dépendances Pyth
 node --import tsx --test tests/systematic-research-budget.test.ts
 PYTHONPATH=python-nlp-service python -m unittest discover -s python-nlp-service/tests -v
 ```
+
+## Analyse croisée · varicelle et citations sur le zona
+
+Le cas isolé du 29 novembre 2026 associe syndrome néphrotique, varicelle, cyclosporine, prednisone et acyclovir. Les dix recherches bibliographiques initiales ont rapporté 29 références, dont 28 PMID distincts. L’inventaire ci-dessus reste applicable à cette modification du validateur.
+
+| Étape | Mesure ou simulation | Résultat |
+| --- | --- | --- |
+| Analyse IA déployée, avant correction | Appel réel déjà effectué | Dix paires créées, zéro paire et zéro direction validées avant l’erreur de crédit à 11,16 s. La revue finale n’a pas démarré. Le travail annonçait `gpt-6-astra` pour la revue, alors que le dépôt désigne `gpt-5.6-sol` pour les nouveaux travaux. |
+| Recherche varicelle × prednisone, limite de trois articles | Appel réel au service public PubMed depuis la branche corrigée, 6,492 s | Deux titres sur Ramsay Hunt écartés (PMID 11459884 et 17373867). Seul le PMID 27662570, revue générale sur les vascularites, reste candidat à la lecture. Sa récupération ne valide aucune direction. |
+| Sources bibliographiques, liens et directions | Réponses synthétiques reproduites avant et après correction | Avant correction, deux directions et des liens pouvaient citer un titre sur Ramsay Hunt comme preuve directe. Le validateur écarte les URL hors sujet pour la paire et conserve les deux évaluations. Europe PMC prend le relais si PubMed ne fournit plus de candidat. Un titre comparatif reste admissible à l’examen. |
+| Revue de propositions sur la varicelle | Simulation locale des dix paires et vingt directions | L’ébauche et la revue finale rejettent une option étayée uniquement par un titre sur le zona. Avec un dossier de preuves vide, le parcours conserve les incertitudes et termine sa revue simulée. |
+
+La vérification porte sur les conflits explicites de sujet dans les titres et les extraits disponibles. Les articles de titre général, les études comparatives et la pertinence de chaque passage nécessitent encore une lecture clinique. Les options sans mention explicite de la maladie et les résumés libres restent à vérifier. [CDC, varicelle et réactivation du VZV](https://www.cdc.gov/chickenpox/hcp/clinical-overview/index.html) · [NINDS, syndrome de Ramsay Hunt](https://www.ninds.nih.gov/health-information/disorders/herpes-zoster-oticus)
+
+Erreur du service lors du test IA initial : « Analyse en pause : le crédit du service OpenAI est épuisé. Rétablissez le crédit, puis reprenez l’analyse. Les résultats acquis sont conservés. » Les jetons, le taux de troncature, la latence d’une revue réussie et le coût par résultat clinique acceptable restent indéterminés. Aucun nouvel appel payant pour cette vérification. À la reprise, vérifier la version de revue déployée, les dix paires, vingt directions, les passages cités et les compteurs du fournisseur.
+
+**Fichiers de cette correction.** Dans `supabase/functions/cross-data-analyzer/` : `citation-scope.ts`, `pubmed-research.ts`, `relation-contract.ts`, `agent-contract.ts` et `index.ts`. Tests : `tests/cross-research.test.ts`, `tests/astra-cross-agent.test.ts` et `tests/clinical-relation-semantics.test.ts`. Les observations sont consignées dans `docs/ai-tool-evaluation.md`.

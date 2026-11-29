@@ -106,3 +106,16 @@ test('historical empty matrices cannot display a perfect score', () => {
   assert.equal(matrixEvidenceLabel({ status: 'unavailable', sources: [] }, false), 'Source indisponible');
   assert.equal(matrixEvidenceLabel({ status: 'matched', sources: [{}] }, true), 'Lien non conclu');
 });
+
+test('a chickenpox pair skips Ramsay Hunt hits and checks Europe PMC for in-scope articles', async () => {
+  const [requested] = buildPairCandidates([{ name: 'Varicelle', type: 'pathology' }, { name: 'Prednisone', type: 'medication' }]);
+  const fallback = ['Varicella-zoster ophthalmicus.', 'Chickenpox and shingles: a comparative study.'];
+  const search = createLiteratureSearch({ intervalMs: 0, fetcher: async url => {
+    if (String(url).includes('esearch')) return Response.json({ esearchresult: { count: '1', idlist: ['11459884'] } });
+    if (String(url).includes('efetch')) return new Response('<PubmedArticle><PMID>11459884</PMID><ArticleTitle>Ramsay Hunt syndrome.</ArticleTitle></PubmedArticle>');
+    return Response.json({ hitCount: 2, resultList: { result: fallback.map((title, i) => ({ source: 'MED', id: String(i + 1), title })) } });
+  }});
+  const result = await search(requested);
+  assert.deepEqual(result.articles.map(a => a.title), [fallback[1]]);
+  assert.deepEqual(result.providers.map(p => [p.name, p.status, p.count]), [['PubMed', 'empty', 1], ['Europe PMC', 'matched', 2]]);
+});
