@@ -10,6 +10,10 @@ import re
 import unicodedata
 
 router = APIRouter()
+RELATION_MODEL_ERROR = (
+    "The loaded NLP model does not provide the CHEMICAL and DISEASE labels "
+    "required for clinical relation extraction"
+)
 
 # Pydantic models
 class TextInput(BaseModel):
@@ -86,6 +90,23 @@ NEGATION = re.compile(
 
 def _entity_type(entity) -> str:
     return ENTITY_TYPE_MAP.get(entity.label_, entity.label_)
+
+
+def relation_model_ready(nlp, doc=None) -> bool:
+    """Return whether the active NER can type both sides of TREATS safely."""
+    labels = []
+    try:
+        labels = list(nlp.get_pipe("ner").labels)
+    except (AttributeError, KeyError, ValueError):
+        if doc is not None:
+            labels = [entity.label_ for entity in doc.ents]
+    mapped = {ENTITY_TYPE_MAP.get(label, label) for label in labels}
+    return "DISEASE" in mapped and bool({"DRUG", "MOLECULE"} & mapped)
+
+
+def _require_relation_model(nlp, doc) -> None:
+    if not relation_model_ready(nlp, doc):
+        raise HTTPException(status_code=503, detail=RELATION_MODEL_ERROR)
 
 
 def _normalized(value: str) -> str:
@@ -225,6 +246,7 @@ async def extract_relations(input: TextInput):
     """
     nlp = get_nlp()
     doc = nlp(input.text)
+    _require_relation_model(nlp, doc)
     
     return RelationResponse(relations=_extract_document_relations(doc, input.text))
 
@@ -236,6 +258,7 @@ async def extract_full(input: TextInput):
     """
     nlp = get_nlp()
     doc = nlp(input.text)
+    _require_relation_model(nlp, doc)
     
     # Extract entities
     entities = []

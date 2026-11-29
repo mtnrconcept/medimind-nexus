@@ -2,6 +2,8 @@ import unittest
 from unittest.mock import patch
 from types import SimpleNamespace
 
+from fastapi import HTTPException
+
 from app.routers.extract import TextInput, extract_full, extract_relations
 
 
@@ -24,6 +26,20 @@ class FakeDoc:
     def __init__(self, text: str, specs: list[tuple[str, str, int]]):
         sentence = FakeSentence(text)
         self.ents = [FakeEntity(sentence, value, label, start) for value, label, start in specs]
+
+
+class FakeNlp:
+    def __init__(self, doc: FakeDoc, labels: tuple[str, ...]):
+        self.doc = doc
+        self.labels = labels
+
+    def __call__(self, _text: str):
+        return self.doc
+
+    def get_pipe(self, name: str):
+        if name != "ner":
+            raise KeyError(name)
+        return SimpleNamespace(labels=self.labels)
 
 
 def occurrence(text: str, value: str, number: int = 1) -> int:
@@ -113,6 +129,20 @@ class ExtractRelationSafetyTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([(item.subject, item.predicate, item.object) for item in relations], expected)
         full = (await self.run_full(text, specs)).relations
         self.assertEqual([(item.subject, item.predicate, item.object) for item in full], expected)
+
+    async def test_generic_scispacy_mentions_cannot_masquerade_as_an_empty_relation_result(self):
+        text = "Acyclovir treats chickenpox."
+        specs = [
+            ("Acyclovir", "ENTITY", occurrence(text, "Acyclovir")),
+            ("chickenpox", "ENTITY", occurrence(text, "chickenpox")),
+        ]
+        nlp = FakeNlp(FakeDoc(text, specs), ("ENTITY",))
+        with patch("app.routers.extract.get_nlp", return_value=nlp):
+            for endpoint in (extract_relations, extract_full):
+                with self.assertRaises(HTTPException) as raised:
+                    await endpoint(TextInput(text=text))
+                self.assertEqual(raised.exception.status_code, 503)
+                self.assertIn("CHEMICAL and DISEASE", raised.exception.detail)
 
 
 if __name__ == "__main__":
