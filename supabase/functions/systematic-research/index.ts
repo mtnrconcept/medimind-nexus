@@ -1,6 +1,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { callAI } from "../_shared/ai-client.ts";
+import { resolveAIOutputTokens } from "../_shared/ai-policy.ts";
 import { getOpenFDAComprehensiveData } from "./openfda-api.ts";
 import { getDrugBankComprehensiveData } from "./drugbank-api.ts";
 
@@ -447,23 +448,6 @@ function detectNovelty(analysisText: string): { isNovel: boolean; noveltyScore: 
     };
 }
 
-// Select appropriate model and token count based on discovery potential
-function selectModelStrategy(isNovel: boolean): { model: string; maxTokens: number; rationale: string } {
-    if (isNovel) {
-        return {
-            model: "gpt-5.5",
-            maxTokens: 40000,
-            rationale: "High novelty detected - using OpenAI with extended tokens for comprehensive analysis"
-        };
-    } else {
-        return {
-            model: "gpt-5.5",
-            maxTokens: 4000,
-            rationale: "Standard comparison - using OpenAI with minimal tokens for efficiency"
-        };
-    }
-}
-
 serve(async (req) => {
     if (req.method === "OPTIONS") {
         return new Response(null, { headers: corsHeaders });
@@ -666,31 +650,26 @@ Objectifs:
 Cite TOUTES les sources (PMID, NCT, Guidelines).
 `;
 
-                    // ADAPTIVE MODEL SELECTION
-                    // Start with a compact token budget for initial analysis
-                    let initialStrategy = selectModelStrategy(false); // Start conservative
-
-                    sendEvent({ type: 'step_update', step: { id: 6, status: 'running', details: `🧠 Analyse initiale (${initialStrategy.model})...`, source: 'AI' } });
-
-                    const initialAIResponse = await callAI(
-                        SYSTEM_PROMPT,
-                        comprehensiveContext,
-                        {
-                            model: initialStrategy.model,
-                            reasoningEffort: "high",
-                            maxTokens: initialStrategy.maxTokens,
-                            temperature: 0.2
-                        }
-                    );
-
-                    let textContent = initialAIResponse.text || "";
+                    const initialOptions = {
+                        model: "gpt-5.5",
+                        reasoningEffort: "high" as const,
+                        maxTokens: 4000,
+                        temperature: 0.2,
+                    };
+                    const initialAIResponse = await callAI(SYSTEM_PROMPT, comprehensiveContext, initialOptions);
+                    let textContent = initialAIResponse.text;
 
                     // DETECT NOVELTY from initial analysis
                     const noveltyDetection = detectNovelty(textContent);
                     console.log(`[NOVELTY DETECTION] Score: ${noveltyDetection.noveltyScore}, Is Novel: ${noveltyDetection.isNovel}, Reason: ${noveltyDetection.reason}`);
 
-                    // If high novelty detected, re-analyze with expanded context budget.
-                    if (noveltyDetection.isNovel && initialStrategy.maxTokens < 40000) {
+                    // The clinical route can already grant more than the requested expansion.
+                    const initialBudget = resolveAIOutputTokens({
+                        maxTokens: initialOptions.maxTokens,
+                        reasoningEffort: initialAIResponse.reasoningEffort,
+                    });
+                    const expandedBudget = 40_000;
+                    if (noveltyDetection.isNovel && initialBudget < expandedBudget) {
                         sendEvent({
                             type: 'step_update',
                             step: {
@@ -701,28 +680,13 @@ Cite TOUTES les sources (PMID, NCT, Guidelines).
                             }
                         });
 
-                        const upgradeStrategy = selectModelStrategy(true);
-                        console.log(`[MODEL UPGRADE] ${initialStrategy.model} -> ${upgradeStrategy.model} (${upgradeStrategy.rationale})`);
-
-                        // Re-run with upgraded model and max tokens
                         try {
-                            const upgradeAIResponse = await callAI(
-                                SYSTEM_PROMPT,
-                                comprehensiveContext,
-                                {
-                                    model: upgradeStrategy.model,
-                                    reasoningEffort: "high",
-                                    maxTokens: upgradeStrategy.maxTokens,
-                                    temperature: 0.2
-                                }
-                            );
-
-                            if (upgradeAIResponse.text) {
-                                textContent = upgradeAIResponse.text;
-                                console.log(`[MODEL UPGRADE SUCCESS] Used ${upgradeStrategy.maxTokens} tokens for comprehensive discovery analysis`);
-                            }
-                        } catch (upgradeError) {
-                            console.error("Upgrade analysis failed, using initial analysis:", upgradeError);
+                            const expanded = await callAI(SYSTEM_PROMPT, comprehensiveContext, {
+                                ...initialOptions, maxTokens: expandedBudget,
+                            });
+                            textContent = expanded.text;
+                        } catch {
+                            console.warn("Expanded review did not complete; returning the completed initial review.");
                         }
                     }
 
