@@ -114,3 +114,23 @@ Après le durcissement des liens, la même limite subsistait dans les options th
 Le parseur ajoute désormais à chaque option la vérification des passages de toutes les sources avant toute décision clinique, indépendamment du texte produit par le modèle. L’interface les nomme « Sources tracées · passages à vérifier ». Les consignes des revues provisoire et finale interdisent de présenter la seule trace URL/titre comme un passage contrôlé. Les options, leurs étapes, les URL et la validation obligatoire du prescripteur restent conservées.
 
 Ce contrôle est une simulation locale du contrat de sortie. Format, omissions de l’avertissement et erreur critique de surclassement de la preuve sont testés. Il n’y a ni réponse tronquée, ni appel payant, ni jeton réel, ni mesure de latence fournisseur ou de coût. Le modèle de référence reste inchangé faute de comparaison clinique justifiant une migration.
+
+## Extraction Python · négations et direction des relations
+
+Les routes Python `/extract/relations` et `/extract/full` utilisaient deux heuristiques différentes. La première cherchait un mot dans toute la phrase : « Prednisone does not treat chickenpox » produisait donc une relation affirmative `Prednisone TREATS chickenpox`. Elle omettait aussi la voix passive lorsque la maladie précédait le médicament. La seconde pouvait produire une direction différente avec un niveau de confiance différent. Enfin, l’import direct et inutilisé de spaCy empêchait le module de routes de se charger dans un environnement où la dépendance facultative était absente, avant même le retour HTTP 503 prévu pour un modèle non chargé.
+
+Le cas synthétique couvre désormais les formes suivantes, sans dossier patient et avec des entités NER injectées :
+
+| Entrée | Avant | Après | Contrôle |
+| --- | --- | --- | --- |
+| `Prednisone does not treat chickenpox.` | `Prednisone TREATS chickenpox` | Aucune relation affirmative | Négation anglaise ; erreur clinique critique écartée. |
+| `Chickenpox is treated with acyclovir.` | Relation omise | `acyclovir TREATS Chickenpox` | Voix passive et direction médicament → maladie. |
+| `La prednisone ne traite pas la varicelle; l'acyclovir traite la varicelle.` | Relation positive française omise | Uniquement `acyclovir TREATS varicelle` | Négation, séparation des propositions et rappel français. |
+| `La cyclosporine traite le syndrome néphrotique. L'acyclovir traite la varicelle.` | Relations dépendantes de deux implémentations divergentes | Deux relations explicites identiques dans `/relations` et `/full` | Cas de référence, format et absence de relations croisées. |
+| `Acyclovir treats shingles; prednisone does not treat chickenpox.` | La négation pouvait devenir `prednisone TREATS chickenpox` | Uniquement `Acyclovir TREATS shingles` | La proposition sur le zona n’est pas empruntée à la varicelle. |
+
+Une fonction commune exige maintenant un indicateur explicite entre les deux entités, dans la même proposition, et rejette sa portée négative. Les accents français sont normalisés pour la comparaison. Pour `TREATS`, le médicament reste le sujet et la maladie l’objet, quel que soit leur ordre dans la phrase. Les autres prédicats conservent l’ordre documentaire ; ce correctif ne prétend donc pas résoudre toute la coréférence ou la portée syntaxique biomédicale.
+
+Cinq tests asynchrones passent et vérifient les deux formats. Un micro-benchmark local de 5 000 passages sur le cas de référence mesure 0,0257 ms de médiane et 0,0275 ms au p95 pour cette seule couche déterministe. Ce sont des mesures réelles sur une fixture synthétique, hors chargement et inférence NER. Il n’y a aucun appel IA, aucun jeton, aucune réponse tronquée et aucun tarif fournisseur ; le coût externe de cette couche est donc nul, tandis que le coût d’infrastructure du service reste non mesuré. Le modèle de référence n’est pas modifié.
+
+Le rappel et la précision du modèle NER réel, ses offsets en français et la latence de bout en bout restent à évaluer dans l’image Python complète. Dans l’environnement local minimal, la suite Python historique ne peut pas importer la route de recherche avec l’erreur exacte `ModuleNotFoundError: No module named 'Bio'`; les tests de relation et la compilation Python ne dépendentent pas de Biopython et réussissent séparément.
