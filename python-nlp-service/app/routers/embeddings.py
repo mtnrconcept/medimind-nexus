@@ -6,7 +6,6 @@ Generates vector embeddings using sentence-transformers
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import List
-from sentence_transformers import SentenceTransformer
 import numpy as np
 
 router = APIRouter()
@@ -17,10 +16,41 @@ model = None
 def get_model():
     global model
     if model is None:
+        from sentence_transformers import SentenceTransformer
         print("📦 Loading sentence-transformers model...")
         model = SentenceTransformer('all-MiniLM-L6-v2')
         print("✅ Embeddings model loaded")
     return model
+
+
+def _validate_similarity_input(queries: List[str], candidates: List[str], top_k: int) -> None:
+    if not queries or any(not isinstance(value, str) or not value.strip() for value in queries):
+        raise HTTPException(status_code=400, detail="At least one non-empty query is required")
+    if not candidates or any(not isinstance(value, str) or not value.strip() for value in candidates):
+        raise HTTPException(status_code=400, detail="At least one non-empty candidate is required")
+    if not isinstance(top_k, int) or isinstance(top_k, bool) or top_k < 1:
+        raise HTTPException(status_code=400, detail="top_k must be a positive integer")
+
+
+def _cosine_similarity_matrix(query_embeddings, candidate_embeddings):
+    try:
+        queries = np.asarray(query_embeddings, dtype=float)
+        candidates = np.asarray(candidate_embeddings, dtype=float)
+    except (TypeError, ValueError) as error:
+        raise HTTPException(status_code=502, detail="Embedding model returned invalid vector values") from error
+    if queries.ndim != 2 or candidates.ndim != 2 or queries.shape[1] != candidates.shape[1]:
+        raise HTTPException(status_code=502, detail="Embedding model returned incompatible vector dimensions")
+    if not np.isfinite(queries).all() or not np.isfinite(candidates).all():
+        raise HTTPException(status_code=502, detail="Embedding model returned non-finite values")
+    products = np.dot(queries, candidates.T)
+    denominators = np.outer(np.linalg.norm(queries, axis=1), np.linalg.norm(candidates, axis=1))
+    similarities = np.zeros_like(products, dtype=float)
+    np.divide(products, denominators, out=similarities, where=denominators > 0)
+    return np.clip(similarities, -1.0, 1.0)
+
+
+def _rank_indices(scores, top_k: int):
+    return np.argsort(-scores, kind="stable")[:min(top_k, len(scores))]
 
 class TextsInput(BaseModel):
     texts: List[str]
@@ -70,8 +100,7 @@ async def compute_similarity(input: SimilarityInput):
     Find most similar texts to a query.
     Useful for semantic search.
     """
-    if not input.candidates:
-        raise HTTPException(status_code=400, detail="No candidates provided")
+    _validate_similarity_input([input.query], input.candidates, input.top_k)
     
     model = get_model()
     
@@ -79,13 +108,10 @@ async def compute_similarity(input: SimilarityInput):
     query_embedding = model.encode([input.query], convert_to_numpy=True)[0]
     candidate_embeddings = model.encode(input.candidates, convert_to_numpy=True)
     
-    # Compute cosine similarity
-    similarities = np.dot(candidate_embeddings, query_embedding) / (
-        np.linalg.norm(candidate_embeddings, axis=1) * np.linalg.norm(query_embedding)
-    )
+    similarities = _cosine_similarity_matrix([query_embedding], candidate_embeddings)[0]
     
     # Get top-k results
-    top_indices = np.argsort(similarities)[::-1][:input.top_k]
+    top_indices = _rank_indices(similarities, input.top_k)
     
     results = [
         SimilarityResult(
@@ -103,21 +129,21 @@ async def batch_similarity(queries: List[str], candidates: List[str], top_k: int
     """
     Compute similarity for multiple queries at once.
     """
+    _validate_similarity_input(queries, candidates, top_k)
     model = get_model()
     
     query_embeddings = model.encode(queries, convert_to_numpy=True)
     candidate_embeddings = model.encode(candidates, convert_to_numpy=True)
     
-    # Compute all similarities
-    similarities = np.dot(query_embeddings, candidate_embeddings.T)
+    similarities = _cosine_similarity_matrix(query_embeddings, candidate_embeddings)
     
     results = []
     for i, query in enumerate(queries):
-        top_indices = np.argsort(similarities[i])[::-1][:top_k]
+        top_indices = _rank_indices(similarities[i], top_k)
         results.append({
             "query": query,
             "matches": [
-                {"text": candidates[idx], "score": float(similarities[i][idx])}
+                {"text": candidates[idx], "score": float(similarities[i][idx]), "index": int(idx)}
                 for idx in top_indices
             ]
         })

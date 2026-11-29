@@ -142,3 +142,19 @@ La documentation scispaCy distingue les modèles génériques `en_core_sci_*`, q
 Les routes `/extract/relations` et `/extract/full` contrôlent maintenant les capacités annoncées par le composant NER. Un modèle incapable de typer médicament et maladie renvoie HTTP 503 avec l’erreur stable `The loaded NLP model does not provide the CHEMICAL and DISEASE labels required for clinical relation extraction`. Les endpoints racine et `/health` publient séparément `relation_extraction_ready`, sans déclarer indisponibles les autres usages du service. Les extractions d’entités restent accessibles avec leur type générique réel ; elles ne sont pas artificiellement reclassées.
 
 Le test synthétique passe de « format valide mais omission silencieuse » à « indisponibilité explicite ». Il rejoint les cinq contrôles sémantiques précédents, soit six tests ciblés réussis. Il ne consomme aucun jeton, ne déclenche aucune inférence distante et ne mesure ni temps de chargement, ni rappel réel, ni coût d’infrastructure. Le modèle `en_core_sci_lg` reste la référence : le dépôt ne bascule pas automatiquement vers un modèle spécialisé sans comparaison réelle des entités génériques, médicaments, maladies, gènes, offsets, latence et mémoire sur un corpus commun.
+
+## Similarité Python · cohérence unitaire et par lot
+
+`/embed/similarity` calculait un cosinus normalisé, tandis que `/embed/batch-similarity` classait les candidats par produit scalaire brut. Sur la fixture `query=[1,0]`, `aligned=[1,0]` et `large-but-less-aligned=[10,10]`, la route unitaire plaçait correctement `aligned` en premier, mais la route par lot préférait le second vecteur uniquement à cause de sa norme dix fois plus grande. Le score brut atteignait 10, hors du domaine attendu d’un cosinus.
+
+Les deux routes utilisent maintenant la même matrice cosinus. Les normes nulles produisent un score fini de zéro, les scores sont bornés entre -1 et 1, les égalités conservent l’ordre d’entrée et les lots incluent l’index original du candidat. Les dimensions incompatibles et valeurs non finies du modèle deviennent des erreurs amont HTTP 502. Les requêtes vides, chaînes blanches et `top_k` non positif échouent en HTTP 400 avant le chargement de MiniLM.
+
+| Contrôle synthétique | Avant | Après |
+| --- | --- | --- |
+| Candidat parfaitement aligné contre grand vecteur moins aligné | Ordres différents ; score brut jusqu’à 10 | Même ordre dans les deux routes ; scores cosinus 1 et ≈0,707. |
+| Vecteur candidat nul | Division potentielle par zéro dans la route unitaire | Score 0 fini, derrière la correspondance réelle. |
+| Deux scores égaux | L’inversion du tri pouvait inverser les égalités | Ordre d’entrée stable. |
+| Lot vide ou `top_k=0` | Chargement du modèle puis erreur non contractuelle | HTTP 400 avant chargement. |
+| Dimensions incohérentes | Erreur NumPy interne | HTTP 502 explicite. |
+
+Cinq tests de similarité et six tests de relations passent ensemble. Sur 5 000 calculs réels avec des vecteurs synthétiques (5 requêtes, 100 candidats, 384 dimensions), la couche cosinus mesure 0,0489 ms de médiane et 0,0804 ms au p95 local. Cette mesure exclut le chargement et l’inférence MiniLM. Aucun modèle distant, jeton, plafond de sortie ou réponse tronquée n’intervient ; le coût fournisseur est nul, tandis que le coût CPU/mémoire de l’inférence complète reste à mesurer. `all-MiniLM-L6-v2` reste inchangé. Le rappel à k, la compatibilité avec les vecteurs indexés et la latence de bout en bout sur le modèle réel restent ouverts.
