@@ -175,7 +175,8 @@ test('an explicitly reported complete cancellation keeps its distinct effect and
   const parsed = readAgentCells([cell], [interactionPair], [nativeSource], 1);
   const link = parsed.cells[interactionPair.pairHash][0];
   assert.equal(link.interactionEffect, 'cancel_effect');
-  assert.equal(link.relationship, 'Annulation d’effet rapportée');
+  assert.equal(link.relationship, 'Annulation d’effet possible');
+  assert.equal(link.evidenceSupport, 'contextual');
   assert.deepEqual(link.webSources, [nativeSource.url]);
   assert.equal(link.citationVerification, 'provider_trace', 'A traced URL must not become a verified verbatim excerpt');
   assert.match(JSON.stringify(buildAgentPairFormat([interactionPair])), /"cancel_effect"/);

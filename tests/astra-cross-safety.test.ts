@@ -189,7 +189,7 @@ test('a final option cannot silently lose a dependent action whose source is mis
   assert.equal(valid.options[0].changes.length, 2);
 });
 
-test('a directly sourced non-pharmacological treatment keeps its indication when drug route is not applicable', () => {
+test('a traced non-pharmacological treatment keeps its indication while remaining contextual without an excerpt', () => {
   const rehabilitation: SelectedElement = { name: 'Rééducation respiratoire', type: 'treatment' };
   const [pair] = buildPairCandidates([rehabilitation, selected[1]]);
   const cell = rawCell(pair);
@@ -203,8 +203,10 @@ test('a directly sourced non-pharmacological treatment keeps its indication when
     contextLimitations: ['Exemple de test uniquement.'], dangerLevel: 'unknown', interactionEffect: 'unknown',
   });
   const parsed = readAgentCells([cell], [pair], [source], 1);
-  assert.equal(parsed.cells[pair.pairHash]?.[0]?.evidenceSupport, 'direct',
-    'A non-drug intervention must not lose a directly sourced indication solely because no administration route applies');
+  assert.equal(parsed.cells[pair.pairHash]?.[0]?.relationKind, 'indication',
+    'A non-drug intervention must not lose its typed relation solely because no administration route applies');
+  assert.equal(parsed.cells[pair.pairHash]?.[0]?.evidenceSupport, 'contextual',
+    'A provider URL without a verified excerpt cannot establish direct support');
 });
 
 test('a sourced positive direction without its typed relation cannot mark the pair as completed', () => {
@@ -246,7 +248,7 @@ test('an untraced worsening mechanism leaves explicit uncertainty without discar
   const links = state.cells[pair.pairHash];
   assert.equal(links.length, 1, 'Only the independently traced clinical finding may become an edge');
   assert.equal(links[0].relationKind, 'indication', 'The valid indication must survive a separate unsupported mechanism');
-  assert.equal(links[0].evidenceSupport, 'direct');
+  assert.equal(links[0].evidenceSupport, 'contextual');
   assert.deepEqual(links[0].webSources, [source.url]);
   assert.equal(links[0].dangerLevel, undefined, 'A dropped unsourced risk must not contaminate the retained indication');
   assert.equal(state.analysis.agentReview?.coverage.reviewedPairs, 1);

@@ -109,6 +109,12 @@ test('native citations must be in actual allowed tool sources, never generated U
   assert.equal(result.cells[pair.pairHash][0].evidenceOrigin, 'openai_web_search');
   assert.equal(result.cells[pair.pairHash][0].citationVerification, 'provider_trace');
   assert.equal(result.cells[pair.pairHash][0].evidenceQuotes, undefined);
+  assert.equal(result.cells[pair.pairHash][0].evidenceSupport, 'contextual');
+  assert.equal(result.cells[pair.pairHash][0].relationship, 'Usage rapporté');
+  assert.equal(result.cells[pair.pairHash][0].evidence, rawLink.evidence);
+  assert.match(result.cells[pair.pairHash][0].contextLimitations?.join(' ') || '', /passage/i);
+  assert.equal(result.assessments[0].evidenceSupport, 'contextual');
+  assert.match(result.assessments[0].limitations, /passage source/i);
   assert.equal(readAgentCells([cell], [pair], [], 1).cells[pair.pairHash].length, 0);
   const spoofed = { ...source, url: 'https://dailymed.nlm.nih.gov.attacker.invalid/claim' };
   rawLink.sourceUrls = [spoofed.url];

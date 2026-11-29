@@ -149,16 +149,19 @@ export function readAgentCells(raw: unknown, pairs: PairCandidate[], sources: Ag
       if (!directions.some(d => d.fromKey === rawLink.fromKey && d.toKey === rawLink.toKey && d.verdict === 'cited_relation' &&
         d.sourceUrls.length > 0)) { unsupportedDirections.add(String(rawLink.fromKey)); continue; }
       const context = record(rawLink.context);
-      const entities = [from, to];
-      const medicine = entities.some(e => ['medication', 'treatment'].includes(e.type));
-      const nonDrugTreatment = context.route === 'not_applicable' && entities.some(e => e.type === 'treatment') &&
-        !entities.some(e => e.type === 'medication' || e.substance || e.atcCode);
-      let support: 'direct' | 'contextual' = rawLink.evidenceSupport === 'direct' && context.condition === 'same' && context.population !== 'different' &&
-        (!medicine || context.route === 'same' || nonDrugTreatment) ? 'direct' : 'contextual';
+      // Native web search proves which URL the provider returned. It does not
+      // expose a verbatim passage that the validator can compare with the page.
+      // Direct support is reserved for the separate verified-excerpt path.
+      const support = 'contextual' as const;
       let evidence = str(rawLink.evidence);
       const limits = strings(rawLink.contextLimitations);
+      const traceLimit = 'URL retrouvée par le fournisseur, sans contrôle automatique du passage source : support direct non établi.';
+      limits.push(traceLimit);
+      for (const direction of directions.filter(d => d.fromKey === rawLink.fromKey && d.toKey === rawLink.toKey)) {
+        if (!direction.limitations.includes(traceLimit)) direction.limitations += ' ' + traceLimit;
+      }
       if (kind === 'adverse_effect' && context.temporality === 'before_exposure') {
-        kind = 'association'; support = 'contextual';
+        kind = 'association';
         evidence = 'Le symptôme précède l’exposition : cette chronologie ne permet pas de l’attribuer au traitement sélectionné.';
         for (const direction of directions.filter(d => d.fromKey === rawLink.fromKey && d.toKey === rawLink.toKey)) {
           direction.explanation = evidence;
