@@ -53,7 +53,7 @@ export function parseCellGemmaInput(value: unknown): CellGemmaInput {
       || typeof p.target !== 'string' || !gene.test(p.target))
       throw new Error('Invalid knockdown perturbation');
   }
-  if (!Number.isInteger(value.max_new_tokens) || Number(value.max_new_tokens) < 16 || Number(value.max_new_tokens) > 1024)
+  if (!Number.isInteger(value.max_new_tokens) || Number(value.max_new_tokens) < 16 || Number(value.max_new_tokens) > 256)
     throw new Error('Invalid generation limit');
   return value as CellGemmaInput;
 }
