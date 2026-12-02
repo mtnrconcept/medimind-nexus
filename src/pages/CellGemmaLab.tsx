@@ -165,7 +165,7 @@ const CellGemmaLab = () => {
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="cell-tokens">Limite de génération</Label>
-                  <Input id="cell-tokens" type="number" min="16" max="1024" step="1" value={tokens}
+                  <Input id="cell-tokens" type="number" min="16" max="256" step="1" value={tokens}
                     onChange={e => setTokens(e.target.value)} disabled={running} />
                 </div>
               </div>
