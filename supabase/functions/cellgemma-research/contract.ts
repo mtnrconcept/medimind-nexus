@@ -1,51 +1,78 @@
-/** Research-only CellGemma E4B adapter. Never infer treatment efficacy from these outputs. */
-export const CELLGEMMA_MODEL = 'google/cellgemma-e4b';
-export const RESEARCH_WARNING = 'Prediction de recherche in silico, non validée pour le diagnostic, la prescription ou une décision thérapeutique.';
+/** CellGemma is a research simulation, never a clinical decision support output. */
+export const CELLGEMMA_MODEL = 'google/cellgemma-e4b' as const;
+export const RESEARCH_WARNING = 'Simulation de recherche uniquement. Predictions non validees pour un diagnostic, un dosage ou une decision therapeutique.';
 export type CellGemmaInput = {
-  dataset: 'tahoe' | 'l1000' | 'emeraldbay' | 'sciplex' | 'nadig/replogle' | 'vcc' | 'norman' | 'parse' | 'dong' | 'tisch';
-  perturbation: { type: 'small_molecule' | 'crispr' | 'cytokine' | 'clinical'; target: string; smiles?: string; concentration?: string };
-  source_genes: string[];
-  mean_global_prediction: string[];
+  dataset: 'tahoe' | 'k562';
+  control_cell_index: number;
+  perturbation:
+    | { type: 'small_molecule'; target: string; smiles: string; concentration_um: number }
+    | { type: 'crispr'; target: string };
+  max_new_tokens: number;
+};
+export type ExpressionChange = {
+  gene: string;
+  predicted_expression: number;
+  predicted_change: number;
 };
 export type CellGemmaResult = {
   model: typeof CELLGEMMA_MODEL;
   dataset: CellGemmaInput['dataset'];
   residual_genes: string[];
+  expression_changes: ExpressionChange[];
+  quantized_4bit: boolean;
   research_only: true;
   evidence_level: 'computational_hypothesis';
   warning: string;
 };
-const gene = /^[+-]?[A-Za-z][A-Za-z0-9.-]{0,29}$/;
-const datasets = new Set(['tahoe','l1000','emeraldbay','sciplex','nadig/replogle','vcc','norman','parse','dong','tisch']);
-const kinds = new Set(['small_molecule','crispr','cytokine','clinical']);
-const restricted = /(?:patient|person|name|birth|email|phone|address|medical_record|diagnos|clinical_note|patient_id|user_id|subject_id)/i;
-const plain = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
-function onlyKeys(value: Record<string, unknown>, allowed: string[]) {
-  if (Object.keys(value).some(key => restricted.test(key) || !allowed.includes(key))) throw new Error('Unexpected or patient-identifying field');
-}
-function validGenes(value: unknown, signed = false): value is string[] {
-  return Array.isArray(value) && value.length >= 1 && value.length <= 1000
-    && value.every(v => typeof v === 'string' && gene.test(v) && (signed ? /^[+-]/.test(v) : !/^[+-]/.test(v)))
-    && new Set(value).size === value.length;
-}
+const plain = (v: unknown): v is Record<string, unknown> =>
+  Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const fields = (v: Record<string, unknown>, allowed: readonly string[]) =>
+  Object.keys(v).every(k => allowed.includes(k));
+const gene = /^[A-Z][A-Z0-9.-]{0,19}$/;
+const signedGene = /^[+-][A-Z][A-Z0-9.-]{0,19}$/;
+const name = /^[A-Za-z0-9 ._()+\/-]{1,80}$/;
+const smiles = /^[A-Za-z0-9@+\-\[\]()=#$/\\%.:]{1,400}$/;
+const finite = (v: unknown) => typeof v === 'number' && Number.isFinite(v);
+
 export function parseCellGemmaInput(value: unknown): CellGemmaInput {
-  if (!plain(value)) throw new Error('Invalid CellGemma payload');
-  onlyKeys(value, ['dataset','perturbation','source_genes','mean_global_prediction']);
-  if (!datasets.has(value.dataset as string)) throw new Error('Unsupported decoder dataset');
+  if (!plain(value) || !fields(value, ['dataset', 'control_cell_index', 'perturbation', 'max_new_tokens']))
+    throw new Error('Unexpected or identifying research input');
+  if (value.dataset !== 'tahoe' && value.dataset !== 'k562') throw new Error('Unsupported dataset');
+  if (!Number.isInteger(value.control_cell_index) || Number(value.control_cell_index) < 0 || Number(value.control_cell_index) > 99)
+    throw new Error('Invalid control cell index');
   if (!plain(value.perturbation)) throw new Error('Invalid perturbation');
-  onlyKeys(value.perturbation, ['type','target','smiles','concentration']);
   const p = value.perturbation;
-  if (!kinds.has(p.type as string) || typeof p.target !== 'string' || p.target.length < 1 || p.target.length > 120
-    || /[\n\r<>]/.test(p.target)) throw new Error('Invalid perturbation target');
-  if (p.smiles !== undefined && (typeof p.smiles !== 'string' || p.smiles.length > 400 || /[\r\n<>]/.test(p.smiles))) throw new Error('Invalid SMILES');
-  if (p.concentration !== undefined && (typeof p.concentration !== 'string' || p.concentration.length > 80 || /[\r\n<>]/.test(p.concentration))) throw new Error('Invalid concentration');
-  if (!validGenes(value.source_genes) || !validGenes(value.mean_global_prediction)) throw new Error('Invalid ranked gene lists');
+  if (value.dataset === 'tahoe') {
+    if (!fields(p, ['type', 'target', 'smiles', 'concentration_um']) || p.type !== 'small_molecule'
+      || typeof p.target !== 'string' || !name.test(p.target)
+      || typeof p.smiles !== 'string' || !smiles.test(p.smiles)
+      || !finite(p.concentration_um) || Number(p.concentration_um) <= 0 || Number(p.concentration_um) > 1e6)
+      throw new Error('Invalid small molecule perturbation');
+  } else {
+    if (!fields(p, ['type', 'target']) || p.type !== 'crispr'
+      || typeof p.target !== 'string' || !gene.test(p.target))
+      throw new Error('Invalid knockdown perturbation');
+  }
+  if (!Number.isInteger(value.max_new_tokens) || Number(value.max_new_tokens) < 16 || Number(value.max_new_tokens) > 1024)
+    throw new Error('Invalid generation limit');
   return value as CellGemmaInput;
 }
+
 export function parseCellGemmaResult(raw: unknown, input: CellGemmaInput): CellGemmaResult {
-  if (!plain(raw) || raw.model !== CELLGEMMA_MODEL || raw.dataset !== input.dataset || !validGenes(raw.residual_genes, true))
-    throw new Error('Invalid CellGemma inference response');
-  // Do not pass unvalidated text, scores, recommendations or clinical claims through.
-  return { model: CELLGEMMA_MODEL, dataset: input.dataset, residual_genes: raw.residual_genes as string[],
+  if (!plain(raw) || raw.model !== CELLGEMMA_MODEL || raw.dataset !== input.dataset
+    || !Array.isArray(raw.residual_genes) || !raw.residual_genes.length || raw.residual_genes.length > 1024
+    || !raw.residual_genes.every(v => typeof v === 'string' && signedGene.test(v))
+    || new Set(raw.residual_genes).size !== raw.residual_genes.length
+    || !Array.isArray(raw.expression_changes) || raw.expression_changes.length > 25
+    || typeof raw.quantized_4bit !== 'boolean') throw new Error('Invalid inference response');
+  const changes: ExpressionChange[] = raw.expression_changes.map((value: unknown) => {
+    if (!plain(value) || typeof value.gene !== 'string' || !gene.test(value.gene)
+      || !finite(value.predicted_expression) || Number(value.predicted_expression) < 0
+      || !finite(value.predicted_change)) throw new Error('Invalid expression value');
+    return { gene: value.gene, predicted_expression: value.predicted_expression as number,
+      predicted_change: value.predicted_change as number };
+  });
+  return { model: CELLGEMMA_MODEL, dataset: input.dataset, residual_genes: raw.residual_genes,
+    expression_changes: changes, quantized_4bit: raw.quantized_4bit as boolean,
     research_only: true, evidence_level: 'computational_hypothesis', warning: RESEARCH_WARNING };
 }
