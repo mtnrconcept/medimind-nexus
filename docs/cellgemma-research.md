@@ -13,7 +13,7 @@ The Edge Function is disabled unless explicitly configured. It only accepts non-
 Deploy a **separate GPU inference service** using Google’s official Hugging Face/Transformers implementation and the decoder matching the requested dataset. Expected server interface:
 
 POST /predict, Bearer token
-Request: `{"model":"google/cellgemma-e4b","dataset":"tahoe","perturbation":{"type":"small_molecule","target":"rapamycin","smiles":"CCO","concentration":"1 uM"},"source_genes":["ACTB","GAPDH"],"mean_global_prediction":["+STAT1","-MYC"]}`
+Request: `{"model":"google/cellgemma-e4b","dataset":"tahoe","perturbation":{"type":"small_molecule","target":"rapamycin","smiles":"CCO","concentration":"1 uM"},"source_genes":["ACTB","GAPDH"],"mean_global_prediction":["STAT1","MYC"]}`
 Response: `{"model":"google/cellgemma-e4b","dataset":"tahoe","residual_genes":["+STAT1","-MYC"]}`
 
 The example data above is schematic, NOT a validated inference. The GPU service must construct the official prompt, run the actual model weights, apply the appropriate assay-specific decoder if quantitative expression is needed, and preserve provenance. It must not fabricate predictions. This repository does **not** provide or deploy GPU weights or an inference server.
