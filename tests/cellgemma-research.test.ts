@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseCellGemmaInput, parseCellGemmaResult, CELLGEMMA_MODEL } from '../supabase/functions/cellgemma-research/contract.ts';
 const input = { dataset: 'tahoe', perturbation: { type: 'small_molecule', target: 'rapamycin', smiles: 'CCO', concentration: '1 uM' },
-  source_genes: ['ACTB','GAPDH'], mean_global_prediction: ['+STAT1','-MYC'] };
+  source_genes: ['ACTB','GAPDH'], mean_global_prediction: ['STAT1','MYC'] };
 test('validates a complete experimental request without patient context', () => {
   assert.deepEqual(parseCellGemmaInput(input), input);
 });
