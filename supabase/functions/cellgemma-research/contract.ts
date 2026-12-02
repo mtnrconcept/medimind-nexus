@@ -2,7 +2,7 @@
 export const CELLGEMMA_MODEL = 'google/cellgemma-e4b';
 export const RESEARCH_WARNING = 'Prediction de recherche in silico, non validée pour le diagnostic, la prescription ou une décision thérapeutique.';
 export type CellGemmaInput = {
-  dataset: 'tahoe' | 'l1000' | 'emeraldbay' | 'sciplex' | 'nadig' | 'replogle' | 'vcc' | 'norman' | 'parse' | 'dong' | 'tisch';
+  dataset: 'tahoe' | 'l1000' | 'emeraldbay' | 'sciplex' | 'nadig/replogle' | 'vcc' | 'norman' | 'parse' | 'dong' | 'tisch';
   perturbation: { type: 'small_molecule' | 'crispr' | 'cytokine' | 'clinical'; target: string; smiles?: string; concentration?: string };
   source_genes: string[];
   mean_global_prediction: string[];
@@ -16,7 +16,7 @@ export type CellGemmaResult = {
   warning: string;
 };
 const gene = /^[+-]?[A-Za-z][A-Za-z0-9.-]{0,29}$/;
-const datasets = new Set(['tahoe','l1000','emeraldbay','sciplex','nadig','replogle','vcc','norman','parse','dong','tisch']);
+const datasets = new Set(['tahoe','l1000','emeraldbay','sciplex','nadig/replogle','vcc','norman','parse','dong','tisch']);
 const kinds = new Set(['small_molecule','crispr','cytokine','clinical']);
 const restricted = /(?:patient|person|name|birth|email|phone|address|medical_record|diagnos|clinical_note|patient_id|user_id|subject_id)/i;
 const plain = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
@@ -39,7 +39,7 @@ export function parseCellGemmaInput(value: unknown): CellGemmaInput {
     || /[\n\r<>]/.test(p.target)) throw new Error('Invalid perturbation target');
   if (p.smiles !== undefined && (typeof p.smiles !== 'string' || p.smiles.length > 400 || /[\r\n<>]/.test(p.smiles))) throw new Error('Invalid SMILES');
   if (p.concentration !== undefined && (typeof p.concentration !== 'string' || p.concentration.length > 80 || /[\r\n<>]/.test(p.concentration))) throw new Error('Invalid concentration');
-  if (!validGenes(value.source_genes) || !validGenes(value.mean_global_prediction, true)) throw new Error('Invalid ranked gene lists');
+  if (!validGenes(value.source_genes) || !validGenes(value.mean_global_prediction)) throw new Error('Invalid ranked gene lists');
   return value as CellGemmaInput;
 }
 export function parseCellGemmaResult(raw: unknown, input: CellGemmaInput): CellGemmaResult {
