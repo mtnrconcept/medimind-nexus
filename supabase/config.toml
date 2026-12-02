@@ -38,3 +38,6 @@ verify_jwt = true
 
 [functions.ai-tool-jobs]
 verify_jwt = true
+
+[functions.cellgemma-research]
+verify_jwt = true
