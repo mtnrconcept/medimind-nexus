@@ -1,0 +1,13 @@
+# Dedicated Python 3.12 GPU environment, not installed in the web app or Supabase.
+# Install a CUDA-enabled PyTorch wheel separately for the chosen GPU host.
+fastapi==0.115.8
+uvicorn==0.34.0
+pydantic==2.12.5
+numpy==2.3.2
+safetensors==0.6.2
+huggingface_hub==0.34.4
+accelerate==1.12.0
+transformers==5.24.1
+bitsandbytes>=0.49,<1
+pytest==9.1.1
+httpx>=0.27,<1
