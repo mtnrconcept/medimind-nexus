@@ -84,6 +84,10 @@ class CellGemmaTests(unittest.TestCase):
         self.assertGreater(changes[0]["predicted_change"], 0)
         self.assertTrue(all(c["predicted_expression"] >= 0 for c in changes))
 
+    def test_offload_fails_closed_on_unsupported_model_layout(self):
+        with self.assertRaises(RuntimeError):
+            main._route_ple_embedding_to_cpu(torch.nn.Linear(2, 2))
+
     def test_decoder_weights_follow_official_batchnorm_layout(self):
         decoder = main.ExpressionDecoder(11, [16, 8])
         state = decoder.state_dict()

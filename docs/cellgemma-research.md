@@ -75,7 +75,7 @@ Contrôles réellement effectués, **sans réponse simulée** :
 - Cellules K562 + knockdown de `MYC` : génération de 64 gènes résiduels et reconstitution de 25 variations avec `max_new_tokens=128`.
 - Tests du modèle réel à travers l'API locale `POST /predict` (HTTP 200) et à travers le tunnel HTTPS ngrok (HTTP 200), avec le jeton serveur et des paramètres publics; 25 gènes et 25 variations testés avec `max_new_tokens=50`.
 - Vérification `GET /health` : `gpu_available=true`, `loaded=true`, `enabled=true`.
-- Test Python en environnement WSL2 : 8 tests unitaires réussis avant activation. La fonction Supabase est déployée en version 11 et les secrets `CELLGEMMA_INFERENCE_URL`, `CELLGEMMA_INFERENCE_TOKEN`, `CELLGEMMA_RESEARCH_ENABLED=true` ont été mis à jour via la CLI.
+- Test Python en environnement WSL2 : 9 tests unitaires réussis et deux expériences réelles vérifiées avant activation. La fonction Supabase est déployée en version 11 et les secrets `CELLGEMMA_INFERENCE_URL`, `CELLGEMMA_INFERENCE_TOKEN`, `CELLGEMMA_RESEARCH_ENABLED=true` ont été mis à jour via la CLI.
 - Refus de requêtes anonymes (HTTP 401), plafonnement des données expérimentales, rôle administrateur requis côté Supabase et sortie explicitement étiquetée comme `computational_hypothesis`.
 
 **Limites importantes** : Ces contrôles prouvent que l'inférence informatique fonctionne, pas que les prédictions sont biologiquement exactes ou utilisables pour décider d'un traitement. L'application ne transmet aucun dossier patient à ce module. Le parcours complet depuis une session utilisateur administrateur dans le navigateur n'a pas été validé séparément. Le lien ngrok gratuit est éphémère et sa disponibilité dépend du PC, du réseau local et du chargement GPU.
@@ -83,3 +83,9 @@ Contrôles réellement effectués, **sans réponse simulée** :
 **Maintenance** : le script `cellgemma-server/start_windows.ps1 -UseWSL -Activate -PublishSupabase` relance le service lorsque le PC est disponible et met à jour automatiquement le nouveau domaine ngrok dans Supabase. Il utilise un exécutable Supabase CLI 2.95.2 installé localement dans `%LOCALAPPDATA%\\MedimindNexus\\CellGemma\\bin\\supabase.exe`, non inclus dans Git. Les clés sont conservées hors dépôt. Pour désactiver immédiatement, utiliser `CELLGEMMA_RESEARCH_ENABLED=false`; fermer aussi le tunnel et l'inférence WSL si besoin.
 
 **Référence sécurité scientifique** : toutes les sorties sont des hypothèses in silico et ne doivent jamais être utilisées seules pour diagnostiquer ou recommander une posologie.
+
+## Démarrage automatique sur la station de recherche
+
+Un raccourci utilisateur `Medimind CellGemma Research.lnk` a été créé dans le dossier Windows **Démarrage** : au prochain login de ce PC, il lance `start_windows.ps1 -UseWSL -Activate -PublishSupabase`. Il redémarre le serveur WSL2 et un tunnel HTTPS ngrok (inspection désactivée), valide le chargement CUDA, puis actualise l'URL secrète et le drapeau Supabase. La CLI Supabase officielle, vérifiée en version 2.95.2, est stockée localement sous `%LOCALAPPDATA%\\MedimindNexus\\CellGemma\\bin\\supabase.exe`, jamais dans Git.
+
+Cette disponibilité dépend du PC allumé, du réseau et de l'utilisateur connecté. L'occupation GPU (environ 4–5 Gio pendant l'inférence) est réelle. Pour arrêter le lancement automatique, retirer le raccourci du dossier Démarrage et désactiver `CELLGEMMA_RESEARCH_ENABLED` côté Supabase. L'ouverture du modèle sur une machine différente nécessite un nouveau test de compatibilité et une évaluation scientifique distincte.
