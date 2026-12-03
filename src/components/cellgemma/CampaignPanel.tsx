@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import type { CampaignCommand } from '../../../supabase/functions/cellgemma-research/campaign';
 
 import {parseReport, saveJSON, type Report} from './report-file';
+import ResearchNotebook from './ResearchNotebook';
 
 type Status = 'queued' | 'running' | 'failed' | 'stopped' | 'completed';
 type Dashboard = {gpu: {gpu_available: boolean; loaded: boolean; enabled: boolean; revision: string} | null;
@@ -99,6 +100,7 @@ export default function CampaignPanel() {
     <CardHeader><CardTitle>Campagnes autonomes</CardTitle>
       <CardDescription>Comparez les prédictions de CellGemma à des mesures publiques sur la lignée A549. La campagne continue sur le poste GPU quand vous fermez cette page.</CardDescription></CardHeader>
     <CardContent className="space-y-4">
+      <ResearchNotebook request={command}/>
       <div className="flex flex-wrap items-center gap-3">
         <strong className="text-sm">{!dashboard ? 'État du GPU inconnu' : ready ? 'GPU prêt' : 'GPU indisponible'}</strong>
         <Button size="sm" variant="outline" onClick={refresh}>Actualiser</Button>

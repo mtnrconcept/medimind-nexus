@@ -4,6 +4,10 @@ import {parseCampaign, forwardCampaign} from '../supabase/functions/cellgemma-re
 import {parseReport} from '../src/components/cellgemma/report-file.ts';
 const id='00529b54-b778-4e1c-a466-25127421cf61';
 test('only closed campaign commands can leave the authenticated gateway',()=>{
+  assert.deepEqual(parseCampaign({action:'set_discovery',enabled:false}),{action:'set_discovery',enabled:false});
+  assert.deepEqual(parseCampaign({action:'discovery'}),{action:'discovery'});
+  assert.throws(()=>parseCampaign({action:'set_discovery',enabled:'yes'}));
+  assert.throws(()=>parseCampaign({action:'discovery',url:'https://example.com'}));
   assert.deepEqual(parseCampaign({action:'start',id,profile:'repeat',minutes:10}),{action:'start',id,profile:'repeat',minutes:10});
   for(const body of [{action:'report',id,url:'https://example.com'}, {action:'cancel',id:'../../'},
     {action:'start',id,profile:'screen',minutes:0},{action:'start',id,profile:'screen',minutes:21},

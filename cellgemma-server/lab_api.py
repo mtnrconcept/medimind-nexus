@@ -10,9 +10,11 @@ from starlette.concurrency import run_in_threadpool
 
 from lab_jobs import Worker, default_queue
 from lab_runtime import LabError, health
+from lab_watch import Notebook, ResearchService
 
 queue = default_queue()
 worker = Worker(queue)
+research = ResearchService(Notebook(queue))
 router = APIRouter()
 
 
@@ -26,6 +28,13 @@ def dispatch(command):
         except LabError as exc:
             gpu, issue = None, exc.code
         return {"schema": 1, "gpu": gpu, "issue": issue, "campaigns": queue.list()}
+    if action == "discovery" and set(command) == {"action"}:
+        return research.notebook.read()
+    if action == "set_discovery" and set(command) == {"action", "enabled"}:
+        research.notebook.enable(command["enabled"])
+        if command["enabled"]:
+            research.start()
+        return research.notebook.read()
     expected = {"action", "id", "profile", "minutes"} if action == "start" else {"action", "id"}
     if set(command) != expected or action not in ("start", "report", "cancel"):
         raise ValueError("Invalid fields")
@@ -62,10 +71,12 @@ async def lab(request: Request):
 @asynccontextmanager
 async def lifecycle(_):
     worker.start()
+    research.start()
     try:
         yield
     finally:
         worker.close()
+        research.close()
 
 
 app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifecycle)

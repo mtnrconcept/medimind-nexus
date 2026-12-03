@@ -1,5 +1,6 @@
 export const campaignId = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
-export type CampaignCommand = {action: 'status'} | {action: 'report' | 'cancel'; id: string}
+export type CampaignCommand = {action:'status'} | {action:'discovery'} | {action:'set_discovery'; enabled:boolean}
+  | {action: 'report' | 'cancel'; id: string}
   | {action: 'start'; id: string; profile: 'screen' | 'repeat'; minutes: number};
 
 export function parseCampaign(body: unknown): CampaignCommand {
@@ -7,6 +8,9 @@ export function parseCampaign(body: unknown): CampaignCommand {
   const b = body as Record<string, unknown>;
   const keys = Object.keys(b).sort().join(',');
   if (b.action === 'status' && keys === 'action') return {action: 'status'};
+  if (b.action === 'discovery' && keys === 'action') return {action: 'discovery'};
+  if (b.action === 'set_discovery' && keys === 'action,enabled' && typeof b.enabled === 'boolean')
+    return {action:'set_discovery', enabled:b.enabled};
   if (typeof b.id !== 'string' || !campaignId.test(b.id)) throw Error('invalid_command');
   if ((b.action === 'report' || b.action === 'cancel') && keys === 'action,id') return {action: b.action, id: b.id};
   if (b.action === 'start' && keys === 'action,id,minutes,profile' && (b.profile === 'screen' || b.profile === 'repeat') &&
@@ -50,7 +54,11 @@ export async function forwardCampaign(command: CampaignCommand, predict: URL, se
     return {status, body: {error}};
   }
   const body = JSON.parse(await boundedText(response, 750_000));
-  if (command.action === 'status') {
+  if (command.action === 'discovery' || command.action === 'set_discovery') {
+    if (body?.schema !== 'medicore.cellgemma.discovery.v1' || typeof body.enabled !== 'boolean' ||
+        !(body.result === null || (Array.isArray(body.result?.candidates) && body.result.candidates.length <= 128)))
+      throw Error('invalid notebook');
+  } else if (command.action === 'status') {
     if (body?.schema !== 1 || !Array.isArray(body.campaigns) || body.campaigns.length > 200) throw Error('invalid status');
   } else if (command.action === 'start') {
     if (body?.id !== command.id) throw Error('invalid receipt');

@@ -322,13 +322,15 @@ def optional_preload():
 
 @asynccontextmanager
 async def app_lifespan(_app: FastAPI):
-    from lab_api import worker
+    from lab_api import research, worker
     optional_preload()
     worker.start()
+    research.start()
     try:
         yield
     finally:
         worker.close()
+        research.close()
 
 
 app = FastAPI(
