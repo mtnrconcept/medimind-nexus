@@ -46,13 +46,13 @@ Supabase: `CELLGEMMA_INFERENCE_URL=https://<private-approved-inference-host>/pre
 - Roll back immediately using `CELLGEMMA_RESEARCH_ENABLED=false` and `CELLGEMMA_ALLOW_INFERENCE=false`; revert the feature PR to remove UI/backend code if necessary. No database migration is required.
 - The model checkpoint is pinned to an immutable upstream SHA. No model weights or patient data are committed to this repository.
 
-**Known blocks**: External GPU service and HTTPS endpoint must exist; an end-to-end inference was not validated by unit tests. The workstation originally had CPU-only PyTorch installed and the repository exceeded its Git LFS transfer budget; neither is a reason to invent successful inference. Git LFS is unrelated to this feature and should be repaired separately.
+**Operational notes**: The research-only GPU server was validated with real Tahoe and K562 inference on 2026-12-03 using WSL2, CUDA, a CPU-offloaded per-layer embedding and 4-bit NF4 quantization. This does not validate biological or clinical accuracy. Git LFS quota and unrelated GitHub Actions billing remain independent issues.
 
 References: https://deepmind.google/models/gemma/cellgemma/ · https://gemma.ai/models/cellgemma/inference/ · https://huggingface.co/google/cellgemma-e4b
 
 ## Low-cost workstation runtime (experimental)
 
-The reference checkpoints (15.46 GB) and the Tahoe/K562 public control data were downloaded to the workstation on 2026-12-03. CUDA and standalone NF4 quantization passed, and public decoder datasets were verified. **End-to-end CellGemma inference was not verified**: on Windows 16 GB RAM the full checkpoint failed at safetensors loading with OS error 1455 (insufficient pagefile commit). A WSL2 CUDA route is supplied but must also be tested before activation. This feature deliberately remains fail-closed.
+The reference checkpoints (15.46 GB) and the Tahoe/K562 public control data were downloaded to the workstation on 2026-12-03. CUDA and standalone NF4 quantization passed, and public decoder datasets were verified. **End-to-end CellGemma inference has now been verified**: the original Windows BF16-loading attempt failed with OS error 1455, but WSL2 4-bit NF4 with the large Gemma 4 per-layer embedding redirected to CPU produced real predictions for both Tahoe and K562. The service keeps a disabled-by-default gate and was enabled only after these two real model tests passed.
 
 A Windows local service can run on `127.0.0.1:8317` using an isolated Python 3.12 CUDA environment and a 48-byte locally generated credential. An outbound ngrok tunnel (inspection disabled) can provide a temporary HTTPS origin; no incoming firewall rules are required. The URL can change whenever the tunnel restarts, and the PC must remain powered on. No private patient data is accepted by the inference API.
 
@@ -63,15 +63,23 @@ The application UI and Supabase function can be deployed without the GPU service
 Never commit `inference.token`, `supabase-inference.env`, any model weights, patient data, or local log files. For emergency rollback set `CELLGEMMA_RESEARCH_ENABLED=false` and stop the private tunnel.
 
 
-## Validation matériel réelle — 3 décembre 2026
+## Validation expérimentale réelle — 3 décembre 2026
 
-**État de livraison : application et passerelle opérationnelles, inférence CellGemma non activée.** Les trois shards de poids officiels totalisent environ 15,46 Go et ont été téléchargés. La RTX 3080 (10 Go de VRAM) est bien accessible via PyTorch CUDA sous Windows et WSL2, et les références publiques Tahoe/K562 avec décodeurs ont été chargées et testées.
+**État opérationnel : activé, sous réserve que le PC Windows et son tunnel HTTPS restent allumés.** L'interface de recherche est publiée sur Medimind Nexus et la fonction Supabase `cellgemma-research` est active. Le modèle `google/cellgemma-e4b` et les décodeurs publics officiels sont chargés avec le commit immuable `6212145e0131d3744171739ea5232afc6aaa7c76`.
 
-Les essais de chargement du **vrai modèle** ont échoué sur cette machine :
-- Windows, 4 bits NF4 : échec lors de l’ouverture des poids, erreur système 1455 (mémoire virtuelle/pagefile insuffisante).
-- WSL2, allocation CUDA : près de 10 Go de VRAM utilisés avant que les poids soient complètement chargés.
-- WSL2, tentative supplémentaire avec déport CPU et contraintes mémoire : chargement interrompu avant la fin, sans génération validée.
+Une première tentative de chargement sous Windows avait échoué avec l'erreur 1455 (pagefile insuffisant). La solution validée utilise Ubuntu-24.04 sous WSL2, PyTorch CUDA 2.11, Transformers 5.24.1, BitsAndBytes NF4, et une table d'embeddings Gemma 4 (PLE) déportée vers le processeur. Le backend conserve les 4 bits quantifiés sur la RTX 3080 et ne transfère vers CUDA que les lignes d'embeddings nécessaires. Avec cette configuration, les 665 blocs officiels se chargent, la consommation mémoire PyTorch après chargement a été mesurée à environ 3,26 Gio, et la consommation globale GPU autour de 4–5 Gio pendant la génération.
 
-Par conséquent, **aucune prédiction CellGemma complète n’a été produite ni certifiée** et le fichier local de validation `verified-model.sha` ne doit pas être créé. `CELLGEMMA_RESEARCH_ENABLED=false` a été explicitement réappliqué côté Supabase. Le tunnel HTTPS expérimental et le processus d’inférence local ont été arrêtés ; aucune facture GPU cloud n’a été engagée.
+Contrôles réellement effectués, **sans réponse simulée** :
 
-**Prérequis pour activer réellement** : hôte GPU de capacité suffisante (prévoir au moins 18 Go selon la configuration officielle BF16, de préférence 24 Go pour la marge), exécuter le test de bout en bout avec les exemples officiels, valider les résultats comparatifs et les autorisations, puis activer les deux drapeaux seulement après succès. Un test unitaire ou la simple présence des poids du modèle ne constitue pas une validation d’inférence.
+- Cellules Tahoe + Panobinostat (SMILES, 0,5 µM) : génération de 64 gènes résiduels et reconstitution de 25 variations d'expression exportables avec `max_new_tokens=128`.
+- Cellules K562 + knockdown de `MYC` : génération de 64 gènes résiduels et reconstitution de 25 variations avec `max_new_tokens=128`.
+- Tests du modèle réel à travers l'API locale `POST /predict` (HTTP 200) et à travers le tunnel HTTPS ngrok (HTTP 200), avec le jeton serveur et des paramètres publics; 25 gènes et 25 variations testés avec `max_new_tokens=50`.
+- Vérification `GET /health` : `gpu_available=true`, `loaded=true`, `enabled=true`.
+- Test Python en environnement WSL2 : 8 tests unitaires réussis avant activation. La fonction Supabase est déployée en version 11 et les secrets `CELLGEMMA_INFERENCE_URL`, `CELLGEMMA_INFERENCE_TOKEN`, `CELLGEMMA_RESEARCH_ENABLED=true` ont été mis à jour via la CLI.
+- Refus de requêtes anonymes (HTTP 401), plafonnement des données expérimentales, rôle administrateur requis côté Supabase et sortie explicitement étiquetée comme `computational_hypothesis`.
+
+**Limites importantes** : Ces contrôles prouvent que l'inférence informatique fonctionne, pas que les prédictions sont biologiquement exactes ou utilisables pour décider d'un traitement. L'application ne transmet aucun dossier patient à ce module. Le parcours complet depuis une session utilisateur administrateur dans le navigateur n'a pas été validé séparément. Le lien ngrok gratuit est éphémère et sa disponibilité dépend du PC, du réseau local et du chargement GPU.
+
+**Maintenance** : le script `cellgemma-server/start_windows.ps1 -UseWSL -Activate -PublishSupabase` relance le service lorsque le PC est disponible et met à jour automatiquement le nouveau domaine ngrok dans Supabase. Il utilise un exécutable Supabase CLI 2.95.2 installé localement dans `%LOCALAPPDATA%\\MedimindNexus\\CellGemma\\bin\\supabase.exe`, non inclus dans Git. Les clés sont conservées hors dépôt. Pour désactiver immédiatement, utiliser `CELLGEMMA_RESEARCH_ENABLED=false`; fermer aussi le tunnel et l'inférence WSL si besoin.
+
+**Référence sécurité scientifique** : toutes les sorties sont des hypothèses in silico et ne doivent jamais être utilisées seules pour diagnostiquer ou recommander une posologie.
