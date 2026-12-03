@@ -8,7 +8,7 @@ if [[ ! -x "$VENV/bin/python" || ! -f "$SERVER/main.py" || ! -r "$BASE/inference
   echo "CellGemma Linux runtime is not configured" >&2
   exit 1
 fi
-export HF_HOME="$BASE/hf-cache"
+export HF_HOME="${HOME}/medimind-cellgemma/hf-cache"
 export HF_HUB_OFFLINE=1
 export TRANSFORMERS_OFFLINE=1
 export OMP_NUM_THREADS=2
