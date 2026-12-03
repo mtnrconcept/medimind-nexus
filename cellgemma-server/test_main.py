@@ -75,6 +75,13 @@ class CellGemmaTests(unittest.TestCase):
         self.assertGreater(changes[0]["predicted_change"], 0)
         self.assertTrue(all(c["predicted_expression"] >= 0 for c in changes))
 
+    def test_decoder_weights_follow_official_batchnorm_layout(self):
+        decoder = main.ExpressionDecoder(11, [16, 8])
+        state = decoder.state_dict()
+        self.assertIn("bn0.weight", state)
+        self.assertIn("mlp.0.weight", state)
+        self.assertIn("mlp.1.weight", state)
+
     def test_health_does_not_download_weights(self):
         with patch.object(main, "load_model", side_effect=AssertionError("Weights should not load")):
             response = self.client.get("/health")
