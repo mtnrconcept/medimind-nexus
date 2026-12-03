@@ -162,6 +162,46 @@ def build_prompt(payload: InferenceRequest, genes: list[str], expression: np.nda
     )
 
 
+def _route_ple_embedding_to_cpu(model):
+    """Keep Gemma 4's large per-layer embedding on CPU without moving it to GPU.
+
+    The model weights stay offloaded with accelerate; only requested embedding
+    rows travel back to CUDA. This preserves BF16 embedding arithmetic.
+    """
+    matches = [module for name, module in model.named_modules()
+               if name.endswith("embed_tokens_per_layer")]
+    if len(matches) != 1:
+        raise RuntimeError("CellGemma PLE offload cannot be verified")
+    module = matches[0]
+    hook = getattr(module, "_hf_hook", None)
+    if hook is None or not hasattr(hook, "hooks"):
+        raise RuntimeError("CellGemma requires accelerate PLE offload hooks")
+    cpu_hooks = 0
+    for inner in hook.hooks:
+        if hasattr(inner, "execution_device"):
+            inner.execution_device = torch.device("cpu")
+            cpu_hooks += 1
+    if cpu_hooks == 0:
+        raise RuntimeError("CellGemma did not install a CPU offload hook")
+
+    hooked_forward = module.forward
+
+    def cpu_embedding(input_ids, *args, _module=module, **kwargs):
+        selected = input_ids.to(_module.weight.device)
+        embeddings = nn.Embedding.forward(_module, selected)
+        scale = _module.embed_scale.to(device=embeddings.device, dtype=embeddings.dtype)
+        return embeddings * scale
+
+    module._old_forward = cpu_embedding
+
+    def gather_on_cpu(input_ids, *args, _hooked=hooked_forward, **kwargs):
+        return _hooked(input_ids.to("cpu"), *args, **kwargs).to(
+            "cuda:0", non_blocking=True
+        )
+
+    module.forward = gather_on_cpu
+
+
 def load_model():
     global MODEL, TOKENIZER
     if MODEL is not None:
@@ -169,13 +209,20 @@ def load_model():
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA GPU is required for CellGemma inference")
     from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
-    TOKENIZER = AutoTokenizer.from_pretrained(
+    offload_dir = os.getenv(
+        "CELLGEMMA_OFFLOAD_DIR",
+        os.path.join(os.path.expanduser("~"), "medimind-cellgemma", "offload"),
+    )
+    os.makedirs(offload_dir, exist_ok=True)
+    tokenizer = AutoTokenizer.from_pretrained(
         MODEL_ID, revision=MODEL_REVISION, trust_remote_code=False
     )
-    MODEL = AutoModelForCausalLM.from_pretrained(
+    model = AutoModelForCausalLM.from_pretrained(
         MODEL_ID,
         revision=MODEL_REVISION,
-        device_map={"": 0},
+        device_map={"model.embed_tokens_per_layer": "cpu", "": 0},
+        offload_folder=offload_dir,
+        offload_state_dict=True,
         low_cpu_mem_usage=True,
         dtype=torch.bfloat16,
         quantization_config=BitsAndBytesConfig(
@@ -183,9 +230,13 @@ def load_model():
             bnb_4bit_quant_type="nf4",
             bnb_4bit_compute_dtype=torch.bfloat16,
             bnb_4bit_use_double_quant=True,
+            llm_int8_enable_fp32_cpu_offload=True,
         ),
         trust_remote_code=False,
     ).eval()
+    _route_ple_embedding_to_cpu(model)
+    TOKENIZER = tokenizer
+    MODEL = model
     return MODEL, TOKENIZER
 
 
