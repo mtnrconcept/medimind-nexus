@@ -94,7 +94,8 @@ class ExpressionDecoder(nn.Module):
 
     def __init__(self, input_dim: int, hidden_dims: list[int]):
         super().__init__()
-        layers: list[nn.Module] = [nn.BatchNorm1d(input_dim + 1)]
+        self.bn0 = nn.BatchNorm1d(input_dim + 1)
+        layers: list[nn.Module] = [self.bn0]
         dimension = input_dim + 1
         for hidden in hidden_dims:
             layers.extend([nn.Linear(dimension, hidden), nn.ReLU()])
