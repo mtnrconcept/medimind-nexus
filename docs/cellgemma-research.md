@@ -61,3 +61,17 @@ The script `cellgemma-server/start_windows.ps1` supports `-UseWSL` to start the 
 The application UI and Supabase function can be deployed without the GPU service. In this case the laboratory clearly reports inference unavailable; neither synthetic responses nor clinical recommendations are produced.
 
 Never commit `inference.token`, `supabase-inference.env`, any model weights, patient data, or local log files. For emergency rollback set `CELLGEMMA_RESEARCH_ENABLED=false` and stop the private tunnel.
+
+
+## Validation matériel réelle — 3 décembre 2026
+
+**État de livraison : application et passerelle opérationnelles, inférence CellGemma non activée.** Les trois shards de poids officiels totalisent environ 15,46 Go et ont été téléchargés. La RTX 3080 (10 Go de VRAM) est bien accessible via PyTorch CUDA sous Windows et WSL2, et les références publiques Tahoe/K562 avec décodeurs ont été chargées et testées.
+
+Les essais de chargement du **vrai modèle** ont échoué sur cette machine :
+- Windows, 4 bits NF4 : échec lors de l’ouverture des poids, erreur système 1455 (mémoire virtuelle/pagefile insuffisante).
+- WSL2, allocation CUDA : près de 10 Go de VRAM utilisés avant que les poids soient complètement chargés.
+- WSL2, tentative supplémentaire avec déport CPU et contraintes mémoire : chargement interrompu avant la fin, sans génération validée.
+
+Par conséquent, **aucune prédiction CellGemma complète n’a été produite ni certifiée** et le fichier local de validation `verified-model.sha` ne doit pas être créé. `CELLGEMMA_RESEARCH_ENABLED=false` a été explicitement réappliqué côté Supabase. Le tunnel HTTPS expérimental et le processus d’inférence local ont été arrêtés ; aucune facture GPU cloud n’a été engagée.
+
+**Prérequis pour activer réellement** : hôte GPU de capacité suffisante (prévoir au moins 18 Go selon la configuration officielle BF16, de préférence 24 Go pour la marge), exécuter le test de bout en bout avec les exemples officiels, valider les résultats comparatifs et les autorisations, puis activer les deux drapeaux seulement après succès. Un test unitaire ou la simple présence des poids du modèle ne constitue pas une validation d’inférence.
