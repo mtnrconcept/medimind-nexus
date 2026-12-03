@@ -1,0 +1,289 @@
+"""Experimental CellGemma inference backend, based on Google's official notebook.
+
+CellGemma predicts research-only cell perturbation signatures, not treatment
+effects in patients. The model and decoder are pinned to a single HF revision.
+No patient data or identifiers are accepted.
+"""
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import re
+import threading
+from functools import lru_cache
+from typing import Annotated, Literal
+
+import numpy as np
+import torch
+from fastapi import FastAPI, Header, HTTPException
+from huggingface_hub import hf_hub_download
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from safetensors.torch import load_file
+from torch import nn
+
+MODEL_ID = "google/cellgemma-e4b"
+MODEL_REVISION = os.getenv("CELLGEMMA_MODEL_REVISION", "6212145e0131d3744171739ea5232afc6aaa7c76")
+PROMPT_INSTRUCTION = (
+    "Examine how the single-cell sample, captured in 'Source:', responds"
+    " transcriptionally to the perturbation under the stated experimental"
+    " conditions. You are given the dataset-wide average prediction in 'Mean"
+    " Global prediction:' and you need to predict the residual from that mean"
+    " to the true final expression."
+)
+MODEL = None
+TOKENIZER = None
+GENERATE_LOCK = threading.Semaphore(1)
+GENE = re.compile(r"^[A-Z][A-Z0-9.-]{0,19}$")
+NAME = re.compile(r"^[A-Za-z0-9 ._()+/-]{1,80}$")
+SMILES = re.compile(r"^[A-Za-z0-9@+\-\[\]()=#$/\\%.:]{1,400}$")
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class SmallMolecule(Strict):
+    type: Literal["small_molecule"]
+    target: str
+    smiles: str
+    concentration_um: float = Field(gt=0, le=1e6)
+
+    @model_validator(mode="after")
+    def validate_molecule(self):
+        if not NAME.fullmatch(self.target) or not SMILES.fullmatch(self.smiles):
+            raise ValueError("Unsupported experimental drug metadata")
+        return self
+
+
+class GeneKnockdown(Strict):
+    type: Literal["crispr"]
+    target: str
+
+    @model_validator(mode="after")
+    def validate_gene(self):
+        if not GENE.fullmatch(self.target):
+            raise ValueError("Invalid target gene")
+        return self
+
+
+class InferenceRequest(Strict):
+    model: Literal["google/cellgemma-e4b"]
+    dataset: Literal["tahoe", "k562"]
+    control_cell_index: int = Field(ge=0, le=99)
+    max_new_tokens: int = Field(ge=16, le=256)
+    perturbation: SmallMolecule | GeneKnockdown
+
+    @model_validator(mode="after")
+    def validate_pair(self):
+        if self.dataset == "tahoe" and not isinstance(self.perturbation, SmallMolecule):
+            raise ValueError("Tahoe requires a small molecule")
+        if self.dataset == "k562" and not isinstance(self.perturbation, GeneKnockdown):
+            raise ValueError("K562 requires knockdown")
+        return self
+
+
+def load_json(name: str):
+    path = hf_hub_download(MODEL_ID, name, revision=MODEL_REVISION)
+    with open(path, encoding="utf-8") as file:
+        return json.load(file)
+
+
+class ExpressionDecoder(nn.Module):
+    """Matches the exact MLP and clamp from the official CellGemma notebook."""
+
+    def __init__(self, input_dim: int, hidden_dims: list[int]):
+        super().__init__()
+        self.bn0 = nn.BatchNorm1d(input_dim + 1)
+        layers: list[nn.Module] = [self.bn0]
+        dimension = input_dim + 1
+        for hidden in hidden_dims:
+            layers.extend([nn.Linear(dimension, hidden), nn.ReLU()])
+            dimension = hidden
+        layers.append(nn.Linear(dimension, 1))
+        self.mlp = nn.Sequential(*layers)
+
+    def forward(self, features: torch.Tensor, baseline: torch.Tensor) -> torch.Tensor:
+        eps, ctrl = 1e-6, baseline.reshape(-1, 1)
+        prediction = self.mlp(torch.cat([features, ctrl], dim=1))
+        safe_ctrl = ctrl - torch.where(prediction >= 0, eps, -eps)
+        exponent = (prediction / safe_ctrl).clamp(max=88.0)
+        delta = safe_ctrl * (torch.exp(exponent) - 1.0)
+        return torch.where(prediction > 0, prediction, delta) + eps
+
+
+@lru_cache(maxsize=2)
+def load_assay(dataset: str):
+    if dataset not in ("tahoe", "k562"):
+        raise ValueError("Unsupported experiment")
+    controls = load_json("controls_sample.json")[dataset]
+    cfg = load_json(f"decoders/{dataset}/config.json")
+    decoder = ExpressionDecoder(cfg["input_dim"], cfg["hidden_dims"])
+    decoder.load_state_dict(load_file(hf_hub_download(
+        MODEL_ID, f"decoders/{dataset}/model.safetensors", revision=MODEL_REVISION
+    )))
+    means = load_json(f"decoders/{dataset}/mean_delta_global.json")
+    return controls, decoder.eval(), {k.upper(): float(v) for k, v in means.items()}
+
+
+def control_cell(dataset: str, index: int):
+    controls, decoder, means = load_assay(dataset)
+    cells, genes = controls["cells"], [g.upper() for g in controls["genes"]]
+    if index >= len(cells):
+        raise ValueError("Cell index outside public controls")
+    expression = np.array(cells[index]["expression"], dtype=np.float32)
+    if expression.shape != (len(genes),) or not np.all(np.isfinite(expression)):
+        raise ValueError("Invalid public control expression vector")
+    baseline = np.maximum(0.0, expression + np.array([means[g] for g in genes], dtype=np.float32))
+    return genes, expression, baseline, decoder
+
+
+def ranked_sentence(expr: np.ndarray, genes: list[str], top_k: int = 1000) -> str:
+    ranked = [genes[i] for i in np.argsort(expr)[::-1] if expr[i] > 0]
+    return " ".join(ranked[:top_k])
+
+
+def build_prompt(payload: InferenceRequest, genes: list[str], expression: np.ndarray, baseline: np.ndarray) -> str:
+    if isinstance(payload.perturbation, SmallMolecule):
+        p = payload.perturbation
+        perturbation = f"Drug name: {p.target}\nDrug SMILES: {p.smiles}\nConcentration: {p.concentration_um} uM"
+    else:
+        knowledge = load_json("kg_sentences.json")
+        target = payload.perturbation.target
+        if target not in knowledge:
+            raise ValueError("Gene target not supported by CellGemma's knowledge graph")
+        perturbation = f"Gene knockdown: {knowledge[target].strip()}"
+    return (
+        f"{PROMPT_INSTRUCTION}\n\n{perturbation}\n\n"
+        f"Source: {ranked_sentence(expression, genes)}\n\n"
+        f"Mean Global prediction: {ranked_sentence(baseline, genes)}\nTarget: "
+    )
+
+
+def load_model():
+    global MODEL, TOKENIZER
+    if MODEL is not None:
+        return MODEL, TOKENIZER
+    if not torch.cuda.is_available():
+        raise RuntimeError("CUDA GPU is required for CellGemma inference")
+    from transformers import AutoModelForCausalLM, AutoTokenizer, BitsAndBytesConfig
+    TOKENIZER = AutoTokenizer.from_pretrained(
+        MODEL_ID, revision=MODEL_REVISION, trust_remote_code=False
+    )
+    MODEL = AutoModelForCausalLM.from_pretrained(
+        MODEL_ID,
+        revision=MODEL_REVISION,
+        device_map="auto",
+        dtype=torch.bfloat16,
+        quantization_config=BitsAndBytesConfig(
+            load_in_4bit=True,
+            bnb_4bit_quant_type="nf4",
+            bnb_4bit_compute_dtype=torch.bfloat16,
+            bnb_4bit_use_double_quant=True,
+        ),
+        trust_remote_code=False,
+    ).eval()
+    return MODEL, TOKENIZER
+
+
+def generate(prompt: str, max_new_tokens: int) -> str:
+    model, tokenizer = load_model()
+    tokens = tokenizer(
+        f"<bos><|turn>user\n{prompt}<turn|>\n<|turn>model\n",
+        return_tensors="pt", add_special_tokens=False,
+    ).to(model.device)
+    eot_id = tokenizer.convert_tokens_to_ids("<turn|>")
+    with torch.inference_mode():
+        output = model.generate(
+            **tokens,
+            max_new_tokens=max_new_tokens,
+            do_sample=True,
+            temperature=0.7,
+            pad_token_id=tokenizer.pad_token_id,
+            eos_token_id=[tokenizer.eos_token_id, eot_id],
+        )
+    return tokenizer.decode(output[0, tokens["input_ids"].shape[1]:], skip_special_tokens=True).strip()
+
+
+def reconstruct(text: str, genes: list[str], expression: np.ndarray,
+                baseline: np.ndarray, decoder: ExpressionDecoder):
+    lookup = {name: index for index, name in enumerate(genes)}
+    tokens = text.split()
+    up = [token[1:].upper() for token in tokens if token.startswith("+")]
+    down = [token[1:].upper() for token in tokens if token.startswith("-")]
+    up = list(dict.fromkeys(g for g in up if g in lookup))
+    down = list(dict.fromkeys(g for g in down if g in lookup and g not in up))
+    if not up and not down:
+        raise ValueError("CellGemma produced no recognized differential genes")
+    features, controls, indices = [], [], []
+    for is_up, gene_list in ((1.0, up), (0.0, down)):
+        for rank, gene in enumerate(gene_list):
+            idx = lookup[gene]
+            features.append([is_up, float(rank), float(len(up)), float(len(down))] + [0.0] * 7 + [1.0])
+            controls.append(baseline[idx])
+            indices.append(idx)
+    with torch.inference_mode():
+        deltas = decoder(
+            torch.tensor(features, dtype=torch.float32),
+            torch.tensor(controls, dtype=torch.float32),
+        ).cpu().numpy().flatten()
+    residual = np.zeros_like(baseline)
+    residual[indices] = deltas
+    predicted = baseline + residual
+    delta = predicted - expression
+    ordered = sorted(indices, key=lambda i: abs(float(delta[i])), reverse=True)[:25]
+    changes = [
+        {
+            "gene": genes[idx],
+            "predicted_expression": float(max(0.0, predicted[idx])),
+            "predicted_change": float(delta[idx]),
+        }
+        for idx in ordered
+    ]
+    return ["+" + g for g in up] + ["-" + g for g in down], changes
+
+
+app = FastAPI(title="CellGemma isolated research inference", docs_url=None, redoc_url=None, openapi_url=None)
+
+
+@app.get("/health")
+def health():
+    return {
+        "model": MODEL_ID,
+        "revision": MODEL_REVISION,
+        "gpu_available": torch.cuda.is_available(),
+        "loaded": MODEL is not None,
+        "enabled": os.getenv("CELLGEMMA_ALLOW_INFERENCE") == "true",
+    }
+
+
+@app.post("/predict")
+def predict(payload: InferenceRequest, authorization: Annotated[str | None, Header()] = None):
+    key = os.getenv("CELLGEMMA_INFERENCE_TOKEN", "")
+    if not key or not authorization or not hmac.compare_digest(authorization, "Bearer " + key):
+        raise HTTPException(401, "Unauthorized")
+    if os.getenv("CELLGEMMA_ALLOW_INFERENCE") != "true":
+        raise HTTPException(503, "Research inference disabled")
+    if not GENERATE_LOCK.acquire(blocking=False):
+        raise HTTPException(429, "GPU busy")
+    try:
+        genes, expression, baseline, decoder = control_cell(payload.dataset, payload.control_cell_index)
+        prompt = build_prompt(payload, genes, expression, baseline)
+        answer = generate(prompt, payload.max_new_tokens)
+        residual_genes, expression_changes = reconstruct(answer, genes, expression, baseline, decoder)
+        return {
+            "model": MODEL_ID,
+            "dataset": payload.dataset,
+            "residual_genes": residual_genes,
+            "expression_changes": expression_changes,
+            "quantized_4bit": True,
+            "research_only": True,
+            "evidence_level": "computational_hypothesis",
+        }
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except Exception:
+        # Clinical data and raw prompts never enter logs or error responses.
+        raise HTTPException(503, "CellGemma model or reference data unavailable") from None
+    finally:
+        GENERATE_LOCK.release()

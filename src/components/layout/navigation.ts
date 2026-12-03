@@ -51,7 +51,8 @@ export function buildNavigation(role: WorkspaceRole): WorkspaceGroup[] {
       id: 'research',
       label: 'Recherche',
       items: role === 'admin'
-        ? [...research, { id: 'lab', label: 'Laboratoire de microsignaux', path: '/research/microsignals', icon: 'microsignals' }]
+        ? [...research, { id: 'lab', label: 'Laboratoire de microsignaux', path: '/research/microsignals', icon: 'microsignals' },
+          { id: 'cellgemma', label: 'CellGemma', path: '/research/cellgemma', icon: 'cellgemma' }]
         : research,
     },
     { id: 'tools', label: 'Outils spécialisés', items: advancedTools },
@@ -69,6 +70,7 @@ const pageContext: Record<string, RouteInfo> = {
   '/search': { title: 'Recherche médicale', section: 'Espace clinique' },
   '/continuous-discovery': { title: 'Découverte continue', section: 'Recherche' },
   '/discovery-platform': { title: 'Plateforme de recherche', section: 'Recherche' },
+  '/research/cellgemma': { title: 'CellGemma', section: 'Recherche' },
   '/research/microsignals': { title: 'Laboratoire de microsignaux', section: 'Recherche' },
   '/tools/molecule-workbench': { title: 'Atelier moléculaire', section: 'Outils spécialisés' },
   '/tools/switch-calculator': { title: 'Calculateur de switch', section: 'Outils spécialisés' },

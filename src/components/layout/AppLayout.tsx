@@ -2,7 +2,7 @@ import { type ReactNode, useEffect, useMemo, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   Activity, ArrowUpRight, Beaker, BookOpen, BrainCircuit, Calculator, ChartNoAxesCombined,
-  ChevronDown, Cloud, Cpu, Database, FlaskConical, HeartPulse, LayoutDashboard, LogOut,
+  ChevronDown, Cloud, Cpu, Database, Dna, FlaskConical, HeartPulse, LayoutDashboard, LogOut,
   Menu, Search, ShieldCheck, Users,
   type LucideIcon,
 } from 'lucide-react';
@@ -34,6 +34,7 @@ const iconMap: Record<string, LucideIcon> = {
   discovery: BrainCircuit,
   research: FlaskConical,
   microsignals: Activity,
+  cellgemma: Dna,
   molecule: Beaker,
   calculator: Calculator,
   admin: ShieldCheck,
