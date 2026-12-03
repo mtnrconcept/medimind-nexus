@@ -49,3 +49,15 @@ Supabase: `CELLGEMMA_INFERENCE_URL=https://<private-approved-inference-host>/pre
 **Known blocks**: External GPU service and HTTPS endpoint must exist; an end-to-end inference was not validated by unit tests. The workstation originally had CPU-only PyTorch installed and the repository exceeded its Git LFS transfer budget; neither is a reason to invent successful inference. Git LFS is unrelated to this feature and should be repaired separately.
 
 References: https://deepmind.google/models/gemma/cellgemma/ · https://gemma.ai/models/cellgemma/inference/ · https://huggingface.co/google/cellgemma-e4b
+
+## Low-cost workstation runtime (experimental)
+
+The reference checkpoints (15.46 GB) and the Tahoe/K562 public control data were downloaded to the workstation on 2026-12-03. CUDA and standalone NF4 quantization passed, and public decoder datasets were verified. **End-to-end CellGemma inference was not verified**: on Windows 16 GB RAM the full checkpoint failed at safetensors loading with OS error 1455 (insufficient pagefile commit). A WSL2 CUDA route is supplied but must also be tested before activation. This feature deliberately remains fail-closed.
+
+A Windows local service can run on `127.0.0.1:8317` using an isolated Python 3.12 CUDA environment and a 48-byte locally generated credential. An outbound ngrok tunnel (inspection disabled) can provide a temporary HTTPS origin; no incoming firewall rules are required. The URL can change whenever the tunnel restarts, and the PC must remain powered on. No private patient data is accepted by the inference API.
+
+The script `cellgemma-server/start_windows.ps1` supports `-UseWSL` to start the compatible Ubuntu-24.04 WSL2 service using `cellgemma-server/start_wsl.sh`. For WSL2, install the requirements in a separate Linux virtual environment and run `cellgemma-server/verify_real_inference.py` against the two official control experiments. **Do not create** `%LOCALAPPDATA%\MedimindNexus\CellGemma\verified-model.sha` or use `-Activate` unless both genuine predictions succeed and have been reviewed. The file must contain the pinned SHA `6212145e0131d3744171739ea5232afc6aaa7c76`. The bootstrap first writes `CELLGEMMA_RESEARCH_ENABLED=false` to Supabase; it only changes the flag to true after a real CUDA model is preloaded and `/health` confirms it.
+
+The application UI and Supabase function can be deployed without the GPU service. In this case the laboratory clearly reports inference unavailable; neither synthetic responses nor clinical recommendations are produced.
+
+Never commit `inference.token`, `supabase-inference.env`, any model weights, patient data, or local log files. For emergency rollback set `CELLGEMMA_RESEARCH_ENABLED=false` and stop the private tunnel.

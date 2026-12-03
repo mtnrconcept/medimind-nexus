@@ -59,7 +59,7 @@ Deno.serve(async req => {
   try {
     const reply = await fetch(url, {
       method: 'POST',
-      headers: { Authorization: 'Bearer ' + serverToken, 'Content-Type': 'application/json' },
+      headers: { Authorization: 'Bearer ' + serverToken, 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': '1' },
       body: JSON.stringify({ model: CELLGEMMA_MODEL, ...input }),
       signal: AbortSignal.timeout(110_000),
     });

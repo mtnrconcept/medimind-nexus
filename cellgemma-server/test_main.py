@@ -56,6 +56,15 @@ class CellGemmaTests(unittest.TestCase):
             self.assertEqual(self.client.post("/predict", json=self.drug).status_code, 401)
             self.assertEqual(self.client.post("/predict", json=self.drug, headers={"Authorization": "Bearer wrong"}).status_code, 401)
 
+    def test_public_endpoint_authenticates_before_parsing_and_limits_size(self):
+        with patch.dict(os.environ, {"CELLGEMMA_INFERENCE_TOKEN": "test-secret", "CELLGEMMA_ALLOW_INFERENCE": "true"}):
+            self.assertEqual(self.client.post("/predict", json={}).status_code, 401)
+            oversized = self.client.post(
+                "/predict", content=b"x" * 5000,
+                headers={"Authorization": "Bearer test-secret", "Content-Type": "application/json"},
+            )
+            self.assertEqual(oversized.status_code, 413)
+
     def test_inference_flag_stays_disabled(self):
         with patch.dict(os.environ, {"CELLGEMMA_INFERENCE_TOKEN": "test-secret", "CELLGEMMA_ALLOW_INFERENCE": "false"}):
             response = self.client.post("/predict", json=self.drug, headers={"Authorization": "Bearer test-secret"})
@@ -81,6 +90,11 @@ class CellGemmaTests(unittest.TestCase):
         self.assertIn("bn0.weight", state)
         self.assertIn("mlp.0.weight", state)
         self.assertIn("mlp.1.weight", state)
+
+    def test_preloading_cannot_run_without_explicit_feature_enablement(self):
+        with patch.dict(os.environ, {"CELLGEMMA_ALLOW_INFERENCE": "false", "CELLGEMMA_PRELOAD": "true"}):
+            with patch.object(main, "load_model", side_effect=AssertionError("model should remain disabled")):
+                main.optional_preload()
 
     def test_health_does_not_download_weights(self):
         with patch.object(main, "load_model", side_effect=AssertionError("Weights should not load")):

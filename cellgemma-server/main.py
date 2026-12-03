@@ -11,12 +11,14 @@ import json
 import os
 import re
 import threading
+from contextlib import asynccontextmanager
 from functools import lru_cache
 from typing import Annotated, Literal
 
 import numpy as np
 import torch
-from fastapi import FastAPI, Header, HTTPException
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from huggingface_hub import hf_hub_download
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from safetensors.torch import load_file
@@ -173,7 +175,8 @@ def load_model():
     MODEL = AutoModelForCausalLM.from_pretrained(
         MODEL_ID,
         revision=MODEL_REVISION,
-        device_map="auto",
+        device_map={"": 0},
+        low_cpu_mem_usage=True,
         dtype=torch.bfloat16,
         quantization_config=BitsAndBytesConfig(
             load_in_4bit=True,
@@ -243,7 +246,58 @@ def reconstruct(text: str, genes: list[str], expression: np.ndarray,
     return ["+" + g for g in up] + ["-" + g for g in down], changes
 
 
-app = FastAPI(title="CellGemma isolated research inference", docs_url=None, redoc_url=None, openapi_url=None)
+def optional_preload():
+    """Load research weights in the serving process, but never activate the HTTP gateway."""
+    if os.getenv("CELLGEMMA_ALLOW_INFERENCE") != "true" or os.getenv("CELLGEMMA_PRELOAD") != "true":
+        return
+
+    def warm():
+        try:
+            load_model()
+        except Exception as exc:
+            # Do not include prompts, identifiers or secrets in server logs.
+            print("CellGemma startup failed:", type(exc).__name__, flush=True)
+
+    threading.Thread(target=warm, daemon=True, name="cellgemma-preload").start()
+
+
+@asynccontextmanager
+async def app_lifespan(_app: FastAPI):
+    optional_preload()
+    yield
+
+
+app = FastAPI(
+    title="CellGemma isolated research inference",
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
+    lifespan=app_lifespan,
+)
+
+
+@app.middleware("http")
+async def protect_public_inference(request: Request, call_next):
+    """Reject anonymous traffic and oversized bodies before Pydantic parses them."""
+    if request.method == "POST" and request.url.path == "/predict":
+        key = os.getenv("CELLGEMMA_INFERENCE_TOKEN", "")
+        supplied = request.headers.get("authorization", "")
+        if not key or not hmac.compare_digest(supplied, "Bearer " + key):
+            return JSONResponse(status_code=401, content={"detail": "Unauthorized"})
+        length = request.headers.get("content-length")
+        if length is not None:
+            try:
+                if int(length) > 4096 or int(length) < 0:
+                    return JSONResponse(status_code=413, content={"detail": "Payload too large"})
+            except ValueError:
+                return JSONResponse(status_code=400, content={"detail": "Invalid length"})
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > 4096:
+                return JSONResponse(status_code=413, content={"detail": "Payload too large"})
+            body.extend(chunk)
+        request._body = bytes(body)
+    return await call_next(request)
 
 
 @app.get("/health")
