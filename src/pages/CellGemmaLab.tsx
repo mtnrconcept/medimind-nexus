@@ -1,6 +1,10 @@
 import { useState } from 'react';
 import { AlertTriangle, Beaker, Cpu, Dna, Download, FlaskConical, Loader2, ShieldCheck } from 'lucide-react';
 import AppLayout from '@/components/layout/AppLayout';
+import CampaignPanel from '@/components/cellgemma/CampaignPanel';
+import {saveJSON} from '@/components/cellgemma/report-file';
+import {inspectCompound, loadChemistry} from '@/lib/cellgemma/compound';
+import type {CellGemmaInput} from '../../supabase/functions/cellgemma-research/contract';
 import { supabase } from '@/integrations/supabase/client';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 import { Badge } from '@/components/ui/badge';
@@ -20,6 +24,8 @@ type CellGemmaResult = {
   research_only: boolean;
   evidence_level: 'computational_hypothesis';
   warning: string;
+  revision?: string | null;
+  generation_seed?: number | null;
 };
 const example = {
   drug: 'Panobinostat',
@@ -35,7 +41,12 @@ const CellGemmaLab = () => {
   const [gene, setGene] = useState(example.gene);
   const [sample, setSample] = useState('0');
   const [tokens, setTokens] = useState('50');
+  const [chemistry, setChemistry] = useState<ReturnType<typeof inspectCompound> | null>(null);
+  const [chemError, setChemError] = useState('');
+  const [checking, setChecking] = useState(false);
   const [result, setResult] = useState<CellGemmaResult | null>(null);
+  const [receipt, setReceipt] = useState<{input: CellGemmaInput; submitted: string; received: string; chemistry: ReturnType<typeof inspectCompound> | null} | null>(null);
+  const [mode, setMode] = useState('campaigns');
   const [error, setError] = useState('');
   const [running, setRunning] = useState(false);
 
@@ -51,7 +62,10 @@ const CellGemmaLab = () => {
     setError('');
     setResult(null);
     try {
-      const body = {
+      if (sample.trim() === '' || tokens.trim() === '' || (dataset === 'tahoe' && concentration.trim() === ''))
+        throw new Error('Renseignez les paramètres numériques du contrôle et de la simulation.');
+      const submitted = new Date().toISOString();
+      const body: CellGemmaInput = {
         dataset,
         control_cell_index: Number(sample),
         max_new_tokens: Number(tokens),
@@ -59,6 +73,8 @@ const CellGemmaLab = () => {
           ? { type: 'small_molecule', target: drug.trim(), smiles: smiles.trim(), concentration_um: Number(concentration) }
           : { type: 'crispr', target: gene.trim().toUpperCase() },
       };
+      const molecular = dataset === 'tahoe' ? inspectCompound(await loadChemistry(), drug, smiles) : null;
+      setChemistry(molecular);
       const { data, error: invokeError } = await supabase.functions.invoke<CellGemmaResult>('cellgemma-research', { body });
       if (invokeError) {
         // The edge function is fail-closed when the external model is unavailable.
@@ -69,6 +85,7 @@ const CellGemmaLab = () => {
       if (!data || data.research_only !== true || data.evidence_level !== 'computational_hypothesis'
         || !Array.isArray(data.residual_genes) || !Array.isArray(data.expression_changes))
         throw new Error('Réponse non conforme du moteur CellGemma.');
+      setReceipt({input: body, submitted, received: new Date().toISOString(), chemistry: molecular});
       setResult(data);
     } catch (e) {
       setError(trimError(e));
@@ -77,15 +94,10 @@ const CellGemmaLab = () => {
     }
   };
   const exportResult = () => {
-    if (!result) return;
-    const blob = new Blob([JSON.stringify({ exported_at: new Date().toISOString(), ...result }, null, 2)],
-      { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'cellgemma-research-result.json';
-    a.click();
-    URL.revokeObjectURL(url);
+    if (result && receipt) saveJSON('cellgemma-simulation.json', {
+      schema: 'medicore.cellgemma.single.v1', model_revision: result.revision ?? null,
+      seed: result.generation_seed ?? null, ...receipt, prediction: result,
+    });
   };
 
   return (
@@ -115,11 +127,15 @@ const CellGemmaLab = () => {
             Les prédictions in silico ne sont pas des résultats d'essai clinique.
             Cet espace n'accepte que les cellules de contrôle et paramètres expérimentaux publics.
             Aucune recommandation thérapeutique, posologie ou probabilité de guérison n'est calculée.
-            Le moteur sera indisponible tant que le serveur GPU n'aura pas été validé et activé.
+            Les campagnes comparent les prédictions aux mesures publiques de référence.
           </AlertDescription>
         </Alert>
 
-        <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <Tabs value={mode} onValueChange={setMode}>
+          <TabsList><TabsTrigger value="campaigns">Campagnes et rapports</TabsTrigger>
+            <TabsTrigger value="single">Simulation individuelle</TabsTrigger></TabsList>
+        </Tabs>
+        {mode === 'campaigns' ? <CampaignPanel/> : <div className="grid gap-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
           <Card>
             <CardHeader>
               <CardTitle className="flex items-center gap-2"><Beaker className="h-5 w-5" /> Expérience</CardTitle>
@@ -128,32 +144,43 @@ const CellGemmaLab = () => {
             <CardContent className="space-y-5">
               <Tabs value={dataset} onValueChange={handleDataset}>
                 <TabsList className="grid w-full grid-cols-2">
-                  <TabsTrigger value="tahoe" disabled={running}>Molécule · Tahoe</TabsTrigger>
-                  <TabsTrigger value="k562" disabled={running}>CRISPR · K562</TabsTrigger>
+                  <TabsTrigger value="tahoe" disabled={running || checking}>Molécule · Tahoe</TabsTrigger>
+                  <TabsTrigger value="k562" disabled={running || checking}>CRISPR · K562</TabsTrigger>
                 </TabsList>
               </Tabs>
               {dataset === 'tahoe' ? (
                 <div className="space-y-4">
                   <div className="space-y-2">
                     <Label htmlFor="cell-drug">Molécule étudiée</Label>
-                    <Input id="cell-drug" value={drug} onChange={e => setDrug(e.target.value)} maxLength={80} disabled={running} />
+                    <Input id="cell-drug" value={drug} onChange={e => {setDrug(e.target.value); setChemistry(null); setChemError('');}} maxLength={80} disabled={running || checking} />
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="cell-smiles">Formule SMILES (obligatoire)</Label>
-                    <Input id="cell-smiles" value={smiles} onChange={e => setSmiles(e.target.value)} maxLength={400}
-                      className="font-mono text-xs" disabled={running} />
+                    <Input id="cell-smiles" value={smiles} onChange={e => {setSmiles(e.target.value); setChemistry(null); setChemError('');}} maxLength={400}
+                      className="font-mono text-xs" disabled={running || checking} />
+                  </div>
+                  <div className="space-y-2">
+                    <Button variant="outline" size="sm" disabled={running || checking} onClick={async()=>{
+                      setChecking(true); setChemError('');
+                      try {const kit=await loadChemistry(); setChemistry(inspectCompound(kit, drug, smiles));}
+                      catch(e){setChemistry(null);setChemError(trimError(e));}
+                      finally {setChecking(false);}
+                    }}>Examiner la structure avec RDKit</Button>
+                    {chemError && <p role="alert" className="text-sm text-destructive">{chemError}</p>}
+                    {chemistry && <p className="text-sm">Masse molaire {chemistry.molecular_weight_g_mol.toFixed(2)} g/mol · surface polaire {chemistry.surface_angstrom2.toFixed(2)} Å²
+                      {' · '}{chemistry.hydrogen_donors} donneurs et {chemistry.hydrogen_acceptors} accepteurs de liaison hydrogène.</p>}
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="cell-concentration">Concentration (µM)</Label>
                     <Input id="cell-concentration" type="number" min="0.000001" max="1000000" step="any"
-                      value={concentration} onChange={e => setConcentration(e.target.value)} disabled={running} />
+                      value={concentration} onChange={e => setConcentration(e.target.value)} disabled={running || checking} />
                   </div>
                 </div>
               ) : (
                 <div className="space-y-2">
                   <Label htmlFor="cell-gene">Gène cible du knockdown</Label>
                   <Input id="cell-gene" value={gene} onChange={e => setGene(e.target.value)} maxLength={20}
-                    disabled={running} className="font-mono" placeholder="MYC" />
+                    disabled={running || checking} className="font-mono" placeholder="MYC" />
                   <p className="text-xs text-muted-foreground">Le gène doit être présent dans les annotations officielles CellGemma.</p>
                 </div>
               )}
@@ -161,15 +188,15 @@ const CellGemmaLab = () => {
                 <div className="space-y-2">
                   <Label htmlFor="cell-index">Cellule de contrôle (index)</Label>
                   <Input id="cell-index" type="number" min="0" max="99" step="1" value={sample}
-                    onChange={e => setSample(e.target.value)} disabled={running} />
+                    onChange={e => setSample(e.target.value)} disabled={running || checking} />
                 </div>
                 <div className="space-y-2">
                   <Label htmlFor="cell-tokens">Limite de génération</Label>
                   <Input id="cell-tokens" type="number" min="16" max="256" step="1" value={tokens}
-                    onChange={e => setTokens(e.target.value)} disabled={running} />
+                    onChange={e => setTokens(e.target.value)} disabled={running || checking} />
                 </div>
               </div>
-              <Button className="w-full gap-2" onClick={handleRun} disabled={running}>
+              <Button className="w-full gap-2" onClick={handleRun} disabled={running || checking}>
                 {running ? <Loader2 className="h-4 w-4 animate-spin" /> : <FlaskConical className="h-4 w-4" />}
                 {running ? 'Calcul CellGemma…' : 'Lancer la simulation'}
               </Button>
@@ -189,7 +216,7 @@ const CellGemmaLab = () => {
           <Card>
             <CardHeader>
               <div className="flex items-center justify-between gap-3">
-                <CardTitle>Résultats expérimentaux</CardTitle>
+                <CardTitle>Prédiction CellGemma</CardTitle>
                 {result && <Button variant="outline" size="sm" className="gap-2" onClick={exportResult}>
                   <Download className="h-4 w-4" /> Exporter JSON
                 </Button>}
@@ -209,7 +236,11 @@ const CellGemmaLab = () => {
                     <Badge variant="outline">{result.dataset.toUpperCase()}</Badge>
                     {result.quantized_4bit && <Badge variant="outline">4 bits</Badge>}
                   </div>
-                  <h3 className="text-sm font-semibold">Gènes différentiellement exprimés – classement prédit</h3>
+                  {receipt && <p className="text-sm">Calcul du {new Date(receipt.received).toLocaleString('fr-CH')} · {receipt.input.perturbation.target}
+                    {receipt.input.perturbation.type === 'small_molecule' && ` · ${receipt.input.perturbation.concentration_um} µM`}
+                    {' · '}cellule {receipt.input.control_cell_index} · {receipt.input.max_new_tokens} jetons maximum</p>}
+                  <h3 className="text-sm font-semibold">Écarts prédits à la réponse moyenne du jeu de données</h3>
+                  <p className="text-xs text-muted-foreground">« + » et « − » situent le gène par rapport à la réponse moyenne attendue. Le tableau ci-dessous compare la prédiction à la cellule témoin initiale.</p>
                   <div className="flex max-h-48 flex-wrap gap-1.5 overflow-auto rounded-lg border p-3">
                     {result.residual_genes.map((g, i) => (
                       <Badge key={g + i} variant="secondary" className={g.startsWith('+') ? 'text-emerald-700' : 'text-rose-700'}>{g}</Badge>
@@ -236,7 +267,7 @@ const CellGemmaLab = () => {
               )}
             </CardContent>
           </Card>
-        </div>
+        </div>}
         <p className="text-xs text-muted-foreground">
           Référence : <a className="underline" href="https://deepmind.google/models/gemma/cellgemma/"
           target="_blank" rel="noreferrer">CellGemma — Google DeepMind</a>.

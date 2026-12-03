@@ -11,7 +11,7 @@ import json
 import os
 import re
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from functools import lru_cache
 from typing import Annotated, Literal
 
@@ -74,6 +74,7 @@ class InferenceRequest(Strict):
     dataset: Literal["tahoe", "k562"]
     control_cell_index: int = Field(ge=0, le=99)
     max_new_tokens: int = Field(ge=16, le=256)
+    seed: int | None = Field(default=None, ge=0, le=2147483647)
     perturbation: SmallMolecule | GeneKnockdown
 
     @model_validator(mode="after")
@@ -240,14 +241,18 @@ def load_model():
     return MODEL, TOKENIZER
 
 
-def generate(prompt: str, max_new_tokens: int) -> str:
+def generate(prompt: str, max_new_tokens: int, seed: int | None = None) -> str:
     model, tokenizer = load_model()
     tokens = tokenizer(
         f"<bos><|turn>user\n{prompt}<turn|>\n<|turn>model\n",
         return_tensors="pt", add_special_tokens=False,
     ).to(model.device)
     eot_id = tokenizer.convert_tokens_to_ids("<turn|>")
-    with torch.inference_mode():
+    rng = torch.random.fork_rng(devices=[0]) if seed is not None else nullcontext()
+    with rng, torch.inference_mode():
+        if seed is not None:
+            torch.random.default_generator.manual_seed(seed)
+            torch.cuda.manual_seed(seed)
         output = model.generate(
             **tokens,
             max_new_tokens=max_new_tokens,
@@ -260,7 +265,7 @@ def generate(prompt: str, max_new_tokens: int) -> str:
 
 
 def reconstruct(text: str, genes: list[str], expression: np.ndarray,
-                baseline: np.ndarray, decoder: ExpressionDecoder):
+                baseline: np.ndarray, decoder: ExpressionDecoder, *, panel: list[str] | None = None):
     lookup = {name: index for index, name in enumerate(genes)}
     tokens = text.split()
     up = [token[1:].upper() for token in tokens if token.startswith("+")]
@@ -285,7 +290,7 @@ def reconstruct(text: str, genes: list[str], expression: np.ndarray,
     residual[indices] = deltas
     predicted = baseline + residual
     delta = predicted - expression
-    ordered = sorted(indices, key=lambda i: abs(float(delta[i])), reverse=True)[:25]
+    ordered = [lookup[name] for name in panel] if panel is not None else sorted(indices, key=lambda i: abs(float(delta[i])), reverse=True)[:25]
     changes = [
         {
             "gene": genes[idx],
@@ -294,6 +299,9 @@ def reconstruct(text: str, genes: list[str], expression: np.ndarray,
         }
         for idx in ordered
     ]
+    if panel is not None:
+        for row, idx in zip(changes, ordered):
+            row["mean_change"] = float(baseline[idx] - expression[idx])
     return ["+" + g for g in up] + ["-" + g for g in down], changes
 
 
@@ -314,8 +322,13 @@ def optional_preload():
 
 @asynccontextmanager
 async def app_lifespan(_app: FastAPI):
+    from lab_api import worker
     optional_preload()
-    yield
+    worker.start()
+    try:
+        yield
+    finally:
+        worker.close()
 
 
 app = FastAPI(
@@ -325,6 +338,11 @@ app = FastAPI(
     openapi_url=None,
     lifespan=app_lifespan,
 )
+
+
+from lab_api import router as campaign_router
+
+app.include_router(campaign_router)
 
 
 @app.middleware("http")
@@ -353,7 +371,10 @@ async def protect_public_inference(request: Request, call_next):
 
 @app.get("/health")
 def health():
+    from lab_runtime import versions
     return {
+        "supports_seed": True,
+        "runtime": {**versions(), "cuda": torch.version.cuda, "device": torch.cuda.get_device_name(0) if torch.cuda.is_available() else None},
         "model": MODEL_ID,
         "revision": MODEL_REVISION,
         "gpu_available": torch.cuda.is_available(),
@@ -374,12 +395,14 @@ def predict(payload: InferenceRequest, authorization: Annotated[str | None, Head
     try:
         genes, expression, baseline, decoder = control_cell(payload.dataset, payload.control_cell_index)
         prompt = build_prompt(payload, genes, expression, baseline)
-        answer = generate(prompt, payload.max_new_tokens)
+        answer = generate(prompt, payload.max_new_tokens, payload.seed)
         residual_genes, expression_changes = reconstruct(answer, genes, expression, baseline, decoder)
         return {
             "model": MODEL_ID,
             "dataset": payload.dataset,
             "residual_genes": residual_genes,
+            "revision": MODEL_REVISION,
+            "generation_seed": payload.seed,
             "expression_changes": expression_changes,
             "quantized_4bit": True,
             "research_only": True,

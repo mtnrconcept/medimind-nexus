@@ -1,13 +1,8 @@
 
 import React, { createContext, useContext, useEffect, useState, ReactNode } from 'react';
 
-// Type definition for the RDKit module
-// Note: This is an approximation as official types are sometimes sparse
-interface RDKitModule {
-    get_mol: (smiles: string) => any;
-    version: () => string;
-    // Add other methods as needed
-}
+import type { RDKitModule } from '@rdkit/rdkit';
+import { loadChemistry } from '@/lib/cellgemma/compound';
 
 interface RDKitContextType {
     rdkit: RDKitModule | null;
@@ -35,18 +30,7 @@ export function RDKitProvider({ children }: RDKitProviderProps) {
     useEffect(() => {
         const loadRDKit = async () => {
             try {
-                const rdkitLoader = await import('@rdkit/rdkit');
-
-                // @ts-expect-error - RDKit loader signature is not typed by the package.
-                const module = await (rdkitLoader.default || rdkitLoader)({
-                    locateFile: (path: string, prefix: string) => {
-                        // Force the loading of WASM from the public directory
-                        if (path.endsWith('.wasm')) {
-                            return '/RDKit_minimal.wasm';
-                        }
-                        return prefix + path;
-                    }
-                });
+                const module = await loadChemistry();
                 setRdkit(module);
             } catch (err) {
                 console.error('Failed to load RDKit:', err);
