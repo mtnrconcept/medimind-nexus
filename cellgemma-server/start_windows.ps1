@@ -81,7 +81,9 @@ function PublishRemoteFlag([string]$enabled) {
     ('CELLGEMMA_INFERENCE_TOKEN=' + $env:CELLGEMMA_INFERENCE_TOKEN),
     ('CELLGEMMA_RESEARCH_ENABLED=' + $enabled)
   ))
-  npx --yes supabase@2.95.2 secrets set --env-file $file --project-ref kparxcfspgoonqttduyk
+  $cli = Join-Path $base 'bin\supabase.exe'
+  if (!(Test-Path $cli)) { throw 'Local Supabase CLI is not installed.' }
+  & $cli secrets set --env-file $file --project-ref kparxcfspgoonqttduyk
   if ($LASTEXITCODE -ne 0) { throw 'Supabase secret update failed.' }
 }
 
