@@ -313,6 +313,8 @@ test('compact asthma request bounds web work and exposes a timeout without leaki
   deps.callAI = async (_system, _prompt, options) => {
     assert.equal(options.webSearch?.maxToolCalls, 2);
     assert.equal(options.reasoningEffort, 'low');
+    assert.equal(options.model, 'gpt-6-luna');
+    assert.equal(options.skipClinicalBrain, true);
     throw new Error('request timed out: private input');
   };
   const data = await (await handleResearchRequest(request({ topic: 'asthme', max_nodes: 8 }), deps)).json();
@@ -320,4 +322,27 @@ test('compact asthma request bounds web work and exposes a timeout without leaki
   assert.match(data.research_summary, /Délai/);
   assert.doesNotMatch(JSON.stringify(data), /private input/);
   assert.equal(data.edges.length, 0);
+});
+
+test('an accented relation is normalized without changing its meaning', async () => {
+  const graph = { nodes: [node('c0', 'Maladie exemple', 'PATHOLOGY'), node('s', 'Symptôme', 'SYMPTOM')],
+    edges: [link('c0', 's', 'associé_à')] };
+  const data = await (await handleResearchRequest(request(), services(graph))).json();
+  assert.equal(data.edges[0].edge_type, 'ASSOCIE_A');
+});
+
+test('a rejected edge triggers a bounded Sol review and retains cited graph', async () => {
+  const deps = services({});
+  const calls: string[] = [];
+  deps.callAI = async (_system, _prompt, options) => {
+    calls.push(options.model ?? '');
+    const graph = { nodes: [node('c0', 'Maladie exemple', 'PATHOLOGY'), node('s', 'Symptôme', 'SYMPTOM')],
+      edges: [link('c0', 's', calls.length === 1 ? 'relation invalide!' : 'ASSOCIATED_WITH')] };
+    return { text: JSON.stringify(graph), model: options.model ?? '', provider: 'test',
+      webSearchCalls: 1, webSources: [{ url: sourceUrl, title: 'Source' }] };
+  };
+  const data = await (await handleResearchRequest(request(), deps)).json();
+  assert.deepEqual(calls, ['gpt-6-luna', 'gpt-6.2-sol']);
+  assert.equal(data.edges.length, 1);
+  assert.equal(data.edges[0].evidence.sources[0].url, sourceUrl);
 });

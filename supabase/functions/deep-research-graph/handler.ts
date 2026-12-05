@@ -1,7 +1,7 @@
 import { readBoundedJson } from '../_shared/bounded-json.ts';
 import { MAX_DIRECT_AI_TIMEOUT_MS } from '../_shared/ai-policy.ts';
 import type { AICallOptions, AIWebSource } from '../_shared/ai-client.ts';
-import { REVIEW_MODEL } from '../cross-data-analyzer/agent-contract.ts';
+
 import { collectExternalSources, localSourceStatus, sourceProvenance, validMedication, type SourceStatus } from './sources.ts';
 import { centralNodes, GRAPH_FAMILIES, GRAPH_NODE_TYPES, GRAPH_RESPONSE_FORMAT, GRAPH_SCHEMA_VERSION, GRAPH_WEB_DOMAINS,
     normalizeGraph, validTerm, webSourceStatus, type ExistingNode, type GraphInput } from './contract.ts';
@@ -114,6 +114,7 @@ export const GRAPH_SYSTEM_PROMPT = [
     'Ne confonds pas un concept parent et une cause, une association et une causalité, une absence de preuve et une preuve d’absence, une diminution de protéinurie et une amélioration prouvée de survie rénale.',
     'Les existing_nodes sont des concepts déjà affichés, sans preuve implicite. Référence leurs id exacts (ou leur nom exact si aucun id). Ajoute seulement de nouveaux concepts et les relations à enrichir ; ne duplique pas ceux déjà affichés.',
     'Un concept partagé reste un seul nœud : parent_pathologies contient les centres concernés et parent_pathology le premier, sans créer de relation scientifique implicite avec eux. Une appartenance à plusieurs centres ne remplace jamais des arêtes explicites documentées.',
+    'Utilise uniquement des identifiants edge_type en lettres ASCII majuscules, chiffres et underscores. Relie les concepts par des relations réellement documentées, sans créer de lien pour rendre un nœud accessible.',
     'Respecte max_nodes pour la page et max_depth pour le nombre de liens à partir des centres ou concepts existants. Ne prétends jamais que cette page épuise toutes les connaissances.',
     'Les publications, essais enregistrés, URL, recommandations, messages de progression et lacunes de données sont des SOURCES ou MÉTADONNÉES, jamais des nœuds médicaux.',
     'Consulte des recommandations officielles, notices de médicaments et publications originales. La recherche PubMed peut nécessiter des synonymes anglais. Utilise uniquement les sources réellement fournies ou retrouvées par l’outil web.',
@@ -148,7 +149,7 @@ async function research(input: ResearchInput, services: ResearchServices, send: 
             semantic_families: GRAPH_FAMILIES, existing_nodes: input.existingNodes, local_matches: localMatches(local),
             drug_interactions: local.interactions, source_statuses: statuses, knowledge_scope: 'general',
         }), {
-            model: REVIEW_MODEL, forceModel: true, reasoningEffort: compact ? 'low' : 'high', maxTokens: compact ? 16_384 : 65_536,
+            model: 'gpt-6-luna', forceModel: true, skipClinicalBrain: true, reasoningEffort: 'low', maxTokens: 16_384,
             clinicalTask: 'treatment_general', hasExternalEvidence: statuses.some(status => status.records.length > 0),
             elementCount: input.pathologies.length + input.existingNodes.length,
             responseFormat: GRAPH_RESPONSE_FORMAT,
@@ -164,6 +165,44 @@ async function research(input: ResearchInput, services: ResearchServices, send: 
         if (!raw || raw.length > 2_000_000) throw new Error('Invalid graph output');
         graph = normalizeGraph(JSON.parse(raw), input, statuses);
         model = response.model; provider = response.provider;
+        const needsReview = graph.exploration.rejected_edges > 0 || graph.exploration.truncated ||
+            (graph.edges.length === 0 && statuses.some(status => status.records.some(record => record.content_level === 'abstract' || record.content_level === 'web'))) ||
+            graph.edges.some(edge => edge.qualifier === 'unverified' || edge.polarity === 'contradicts' || edge.polarity === 'mixed' || edge.evidence.status === 'conflicting');
+        const remaining = 118_000 - (Date.now() - start);
+        if (needsReview && remaining >= 20_000) {
+            send({ type: 'progress', stage: 'review', message: 'Vérification complémentaire des relations et des sources.', progress: 85 });
+            try {
+                const review = await services.callAI(GRAPH_SYSTEM_PROMPT, JSON.stringify({
+                    topic: input.topic, pathologies: input.pathologies, max_nodes: input.maxNodes, max_depth: input.maxDepth,
+                    central_nodes: centralNodes(input), existing_nodes: input.existingNodes, semantic_families: GRAPH_FAMILIES,
+                    source_statuses: statuses, candidate_graph: JSON.parse(raw), knowledge_scope: 'general',
+                }), {
+                    model: 'gpt-6.2-sol', forceModel: true, skipClinicalBrain: true, reasoningEffort: 'medium',
+                    maxTokens: 16_384, responseFormat: GRAPH_RESPONSE_FORMAT, timeoutMs: Math.min(remaining, 50_000),
+                });
+                const reviewed = normalizeGraph(JSON.parse(review.text.trim().replace(/^```(?:json)?\s*|\s*```$/g, '')), input, statuses);
+                const originalSources = new Set(graph.edges.flatMap(edge => edge.evidence.sources.map(source => source.url)));
+                const reviewedSources = new Set(reviewed.edges.flatMap(edge => edge.evidence.sources.map(source => source.url)));
+                const retainsSources = [...originalSources].every(url => reviewedSources.has(url));
+                const originalConflicts = graph.edges.filter(edge => edge.polarity === 'contradicts' || edge.polarity === 'mixed' || edge.evidence.status === 'conflicting');
+                const retainsConflicts = originalConflicts.every(edge => reviewed.edges.some(candidate =>
+                    candidate.polarity === edge.polarity && candidate.evidence.status === edge.evidence.status &&
+                    edge.evidence.sources.every(source => candidate.evidence.sources.some(item => item.url === source.url))));
+                if (retainsSources && retainsConflicts && reviewed.edges.length >= graph.edges.length &&
+                    reviewed.exploration.rejected_edges <= graph.exploration.rejected_edges &&
+                    (!graph.exploration.truncated || !reviewed.exploration.truncated)) {
+                    graph = reviewed;
+                    model = review.model;
+                    provider = review.provider;
+                } else {
+                    graph.limitations.push('La vérification complémentaire n’a pas amélioré le graphe initial.');
+                }
+            } catch {
+                graph.limitations.push('La vérification complémentaire est indisponible ; le résultat initial est conservé.');
+            }
+        } else if (needsReview) {
+            graph.limitations.push('La vérification complémentaire n’a pas pu être effectuée dans le délai disponible.');
+        }
     } catch (error) {
         const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined;
         const reason = error instanceof Error && /timed out|timeout/i.test(error.message)

@@ -308,7 +308,7 @@ export function normalizeGraph(raw: unknown, input: GraphInput, statuses: Source
         const item = record(rawEdge);
         const source = references.get(text(item.source_id, 200));
         const target = references.get(text(item.target_id, 200));
-        const relation = text(item.edge_type, 80).toUpperCase();
+        const relation = text(item.edge_type, 80).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
         const rationale = text(item.rationale) || 'Relation non documentée.';
         if (!source || !target || source === target || !/^[A-Z][A-Z0-9_]{1,79}$/.test(relation)) { rejectedEdges++; continue; }
         const context = text(item.context, 700);
