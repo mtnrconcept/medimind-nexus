@@ -12,7 +12,7 @@ import sqlite3
 import time
 from urllib.parse import urlencode
 
-from lab_sources import fetch
+from lab_sources import EUTILS, fetch
 
 DAY = 86400
 PMC = "https://www.ebi.ac.uk/europepmc/webservices/rest/search?"
@@ -37,6 +37,25 @@ TOPICS = {
     "rtx-placebo": ("Rituximab et placebo", "rituximab AND placebo"),
 }
 REFINEMENTS = ("", " AND (safety OR toxicity OR adverse)", " AND (follow-up OR replication OR randomised OR randomized)")
+def pubmed_fallback(topic, phase):
+    """Retrieve citation leads only when the primary search service is unavailable."""
+    terms = [t.strip() for t in TOPICS[topic][1].split(" AND ")]
+    query = '"nephrotic syndrome"[tiab] AND (child*[tiab] OR pediatric[tiab] OR paediatric[tiab]) AND ' + " AND ".join(t+"[tiab]" for t in terms)
+    if phase == "1":
+        query += " AND (safety[tiab] OR toxicity[tiab] OR adverse[tiab])"
+    elif phase == "2":
+        query += " AND (follow-up[tiab] OR replication[tiab] OR randomized[tiab] OR randomised[tiab])"
+    data=json.loads(fetch(EUTILS+"esearch.fcgi?"+urlencode({"db":"pubmed","term":query,"retmode":"json","retmax":8,"sort":"pub_date"}),90000))
+    ids=data["esearchresult"]["idlist"]
+    if not isinstance(ids,list) or len(ids)>8 or not all(re.fullmatch(r"[1-9][0-9]{0,8}",p) for p in ids):
+        raise ValueError("invalid_pubmed_ids")
+    if not ids:
+        return []
+    entries=json.loads(fetch(EUTILS+"esummary.fcgi?"+urlencode({"db":"pubmed","id":",".join(ids),"retmode":"json"}),150000))["result"]
+    return [{"id":p,"title":entries[p]["title"][:500],"source":"PubMed","isRetracted":"Y"
+             if any("retract" in t.lower() for t in entries[p].get("pubtype",[])) else "N"} for p in ids]
+
+
 def retrieve(kind, value):
     if kind == "registry":
         if value not in {s[1] for s in STUDIES.values() if s[1]}:
@@ -55,7 +74,12 @@ def retrieve(kind, value):
     params = {"query":query, "format":"json", "resultType":"core" if kind == "anchors" else "lite", "pageSize":8}
     if kind != "anchors":
         params["sort"] = "FIRST_PDATE_D desc"
-    response = json.loads(fetch(PMC + urlencode(params), 700000))
+    try:
+        response = json.loads(fetch(PMC + urlencode(params), 700000))
+    except (OSError,ValueError):
+        if kind != "search":
+            raise
+        return pubmed_fallback(topic,phase)
     records = response["resultList"]["result"]
     if not isinstance(records,list) or len(records)>8:
         raise ValueError("invalid_records")
@@ -165,7 +189,16 @@ def refresh(directory, now=None):
                 focus = suggestion["focus"]
             requests.append(("search",f"{key}/{focus}"))
         cached = {key:(fetched,retry,json.loads(v),error) for key,fetched,retry,v,error in db.execute("SELECT * FROM cache")}
-        todo = [(kind,v) for kind,v in requests if cached.get(kind+":"+v,(0,0))[1] <= now]
+        for key in previous.get("errors",[]):
+            if key.startswith("search:") and key in cached:
+                item=("search",key.split(":",1)[1])
+                if item not in requests:
+                    requests.append(item)
+        def needs_fetch(job):
+            kind,v = job
+            entry=cached.get(kind+":"+v)
+            return entry is None or entry[1] <= now or (entry[3] and previous.get("revision") != revision)
+        todo = [job for job in requests if needs_fetch(job)]
         def get(job):
             kind,v = job
             try:
@@ -199,7 +232,8 @@ def refresh(directory, now=None):
         for kind,v in requests:
             key=kind+":"+v
             fetched,_,_,error=cached[key]
-            sources.append(dict(key=key, fetched=fetched, stale=bool(error), error=error))
+            sources.append(dict(key=key, fetched=fetched, stale=bool(error), error=error,
+                                fallback=any(item.get("source")=="PubMed" for item in (cached[key][2] or [])) if kind=="search" else False))
         report = {"revision":revision, "schema":"medimind.renal.v1","checked":datetime.fromtimestamp(now,timezone.utc).isoformat(),
                   "questions":questions,"graph":graph,"sources":sources,"errors":[s["key"] for s in sources if s["error"]],
                   "last_agent_decision":suggestion["fingerprint"] if suggestion else previous.get("last_agent_decision"),
