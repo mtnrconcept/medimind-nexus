@@ -36,6 +36,10 @@ const labels: Record<string, string> = {
   'translate': 'Traduction', 'translate-database': 'Traduction des données',
   'validate-hypothesis': 'Vérification d’hypothèse',
 };
+import { HypothesisStopButton } from './HypothesisStopButton';
+
+const stoppedHypothesis = (job: AIToolJob) => job.function_name === 'hypothesis-processor' && job.status === 'failed' &&
+  ['Analyse arrêtée à votre demande.', 'Arrêt demandé par l’utilisateur.'].includes(job.error_message ?? '');
 const terminal = (job: AIToolJob) => ['completed', 'failed', 'cancelled'].includes(job.status);
 const available = () => document.visibilityState !== 'hidden' && navigator.onLine !== false;
 const label = (job: AIToolJob) => job.analysis_mode === 'scraper_batch' ? 'Collecte de pages médicales'
@@ -192,7 +196,7 @@ export default function AIActivityPanel() {
                 {job.status === 'completed' ? <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" /> : job.status === 'failed' || job.status === 'cancelled' || job.stalled ? <XCircle className="mt-0.5 h-4 w-4 shrink-0 text-destructive" /> : <Clock3 className="mt-0.5 h-4 w-4 shrink-0 text-primary" />}
                 <span className="min-w-0 space-y-1">
                   <span className="block text-sm font-medium">{label(job)}</span>
-                  <span className="block text-xs text-muted-foreground">{job.stalled ? 'Suivi interrompu, résultat à vérifier' : job.status === 'completed' ? 'Terminé' : job.status === 'failed' ? 'À vérifier' : job.status === 'cancelled' ? 'Annulé' : 'En cours · ' + Math.round(job.progress_percentage ?? 0) + ' %'}</span>
+                  <span className="block text-xs text-muted-foreground">{stoppedHypothesis(job) ? 'Arrêtée' : job.stalled ? 'Suivi interrompu, résultat à vérifier' : job.status === 'completed' ? 'Terminé' : job.status === 'failed' ? 'À vérifier' : job.status === 'cancelled' ? 'Annulé' : 'En cours · ' + Math.round(job.progress_percentage ?? 0) + ' %'}</span>
                   {job.created_at && <time className="block text-[11px] text-muted-foreground" dateTime={job.created_at}>{new Date(job.created_at).toLocaleString('fr-CH', { dateStyle: 'short', timeStyle: 'short' })}</time>}
                 </span>
               </button>
@@ -211,6 +215,9 @@ export default function AIActivityPanel() {
                       Les anciennes analyses peuvent contenir des classifications erronées. Utilisez la vue Analyse croisée et son bouton de réanalyse pour appliquer le moteur corrigé.
                     </p>}
 
+                    {selected.function_name === 'hypothesis-processor' && !terminal(selected) &&
+                      <HypothesisStopButton key={selected.id} jobId={selected.id} owner={owner} />}
+                    {stoppedHypothesis(selected) && <p>Analyse arrêtée à votre demande.</p>}
                     {selectedBatch && <p className="text-sm">{selectedBatch.completed}/{selectedBatch.total} URL réussies · {selectedBatch.failed} en erreur · {selectedBatch.skipped} non lancées.</p>}
                     {selected.analysis_mode === 'scraper_batch' && !terminal(selected) && (
                       <div className="space-y-2">
@@ -222,7 +229,7 @@ export default function AIActivityPanel() {
                     )}
                     {!terminal(selected) && !selected.stalled && <p className="text-sm text-muted-foreground">{selected.progress_message || 'Le traitement se poursuit en arrière-plan.'}</p>}
                     {selected.stalled && <p role="status" className="rounded-lg bg-muted p-3 text-sm"><strong>Suivi interrompu, résultat à vérifier.</strong> Les éléments disponibles restent consultables ci-dessous.</p>}
-                    {selected.status === 'failed' && <p role="alert" className={'rounded-lg p-3 text-sm ' + (selectedBatch?.stopped ? 'bg-muted' : 'bg-destructive/10 text-destructive')}>{selected.error_message || 'Le traitement n’a pas abouti. Les éléments déjà enregistrés sont conservés.'}</p>}
+                    {selected.status === 'failed' && !stoppedHypothesis(selected) && <p role="alert" className={'rounded-lg p-3 text-sm ' + (selectedBatch?.stopped ? 'bg-muted' : 'bg-destructive/10 text-destructive')}>{selected.error_message || 'Le traitement n’a pas abouti. Les éléments déjà enregistrés sont conservés.'}</p>}
                     {display?.text && <div className="prose prose-sm max-w-none break-words dark:prose-invert"><ReactMarkdown>{display.text}</ReactMarkdown></div>}
                     {display && display.structured.length > 0 && <details open={!display.text} className="text-sm"><summary className="cursor-pointer font-medium">Données du résultat</summary><pre className="mt-3 whitespace-pre-wrap break-words rounded-lg bg-background p-3 text-xs">{JSON.stringify(display.structured.length === 1 ? display.structured[0] : display.structured, null, 2)}</pre></details>}
                     {selected.status === 'completed' && !display && <p className="text-sm text-muted-foreground">Traitement terminé. Le résultat sera disponible dans un instant.</p>}

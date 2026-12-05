@@ -3,7 +3,7 @@
 import { serve } from "https://deno.land/std@0.168.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 import { corsHeaders } from "../_shared/cors.ts";
-import { retrieveBackgroundAI, startBackgroundAI } from "../_shared/ai-client.ts";
+import { cancelBackgroundAI, retrieveBackgroundAI, startBackgroundAI } from "../_shared/ai-client.ts";
 import {
     prepareBackgroundJobRequest, updateBackgroundJobRecord,
     type BackgroundJobRow, type NativeJobPayload,
@@ -90,7 +90,7 @@ serve(async (req: Request) => {
         }
         const prepared = await prepareBackgroundJobRequest(req, incoming, {
             supabase, supabaseUrl, serviceRoleKey: supabaseKey,
-            functionName: 'hypothesis-processor', corsHeaders, allowLegacyToken: false,
+            functionName: 'hypothesis-processor', corsHeaders, allowLegacyToken: false, cancelHypothesis: cancelBackgroundAI,
             async syncJob(mirror: BackgroundJobRow, signal?: AbortSignal) {
                 const { error } = await supabase.from('hypothesis_generation_jobs')
                     .update(hypothesisLegacyPatch(mirror)).eq('id', mirror.id)

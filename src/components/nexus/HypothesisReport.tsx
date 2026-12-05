@@ -215,17 +215,16 @@ export default function HypothesisReport({ hypothesis, onClose }: HypothesisRepo
                 </div>
 
                 <h2 className="text-3xl font-black text-slate-900 dark:text-white mb-2 uppercase tracking-tight">
-                    Report Generation Blocked
+                    Rapport bloqué
                 </h2>
                 <p className="text-slate-500 mb-8 max-w-md">
-                    The generated hypothesis did not meet the "Committee-Grade" V3 quality standards.
-                    It has been rejected by the automated safety & rigor filters.
+                    Les contrôles automatiques ont relevé les éléments manquants ci-dessous. Cette piste demande une nouvelle vérification.
                 </p>
 
                 <Card className="w-full max-w-lg border-red-200 bg-red-50/50 mb-8">
                     <CardHeader>
                         <CardTitle className="text-red-700 flex items-center gap-2 justify-center text-lg">
-                            <AlertTriangle className="w-5 h-5" /> Validation Failures
+                            <AlertTriangle className="w-5 h-5" /> Points à vérifier
                         </CardTitle>
                     </CardHeader>
                     <CardContent className="space-y-3 text-left">
@@ -262,7 +261,7 @@ export default function HypothesisReport({ hypothesis, onClose }: HypothesisRepo
             <div className="p-4 bg-white dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between shrink-0">
                 <div className="flex items-center gap-3">
                     <Badge variant="outline" className="border-blue-500 text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/20 px-3 py-1">
-                        COMMITTEE-GRADE REPORT (V3 VERIFIED)
+                        Rapport de recherche · contrôle automatique V3
                     </Badge>
                     <span className="text-sm text-slate-500 font-mono">
                         {hypothesis.hypothesis_id}
@@ -295,13 +294,18 @@ export default function HypothesisReport({ hypothesis, onClose }: HypothesisRepo
             <div className="overflow-y-auto p-8 bg-white" ref={reportRef}>
                 <div className="max-w-4xl mx-auto space-y-8 text-slate-900">
 
+                    <details className="rounded-lg border p-3 text-sm">
+                        <summary className="cursor-pointer font-medium">Comment lire ce rapport ?</summary>
+                        <p className="mt-2">Commencez par le résumé. Dans les sources, vérifiez qui a été étudié, pendant combien de temps et quel résultat a été mesuré. Lisez ensuite les contradictions et retenez une question à vérifier avec un spécialiste.</p>
+                        <p className="mt-2">Les scores servent à classer les pistes. Un score de 8/10 ne correspond pas à 80 % de chances qu’un traitement fonctionne.</p>
+                    </details>
                     {/* Header */}
                     <div className="border-b-4 border-blue-900 pb-6 mb-8">
                         <div className="flex justify-between items-start">
                             <div>
                                 <div className="flex items-center gap-2 mb-2">
                                     <h1 className="text-3xl font-bold text-slate-900 leading-tight">
-                                        Scientific Advisory Report
+                                        Hypothèse de recherche
                                     </h1>
                                     {hypothesis.is_complete_resolution && (
                                         <Badge className="bg-emerald-500 hover:bg-emerald-600 text-white border-none gap-1 py-1">
@@ -452,7 +456,7 @@ export default function HypothesisReport({ hypothesis, onClose }: HypothesisRepo
                     {/* Executive Summary */}
                     <section className="bg-slate-50 p-6 rounded-lg border border-slate-200">
                         <h2 className="text-lg font-bold text-blue-900 uppercase tracking-wide mb-4 flex items-center gap-2">
-                            <FileText className="w-5 h-5" /> Executive Summary
+                            <FileText className="w-5 h-5" /> Résumé de l’hypothèse
                         </h2>
                         <div className="space-y-4">
                             <div>
@@ -550,7 +554,7 @@ export default function HypothesisReport({ hypothesis, onClose }: HypothesisRepo
                     {hypothesis.contradictions && hypothesis.contradictions.length > 0 && (
                         <section className="bg-red-50 p-6 rounded-lg border border-red-200">
                             <h2 className="text-lg font-bold text-red-900 uppercase tracking-wide mb-4 border-b border-red-200 pb-2 flex items-center gap-2">
-                                <AlertTriangle className="w-5 h-5" /> Automated Contradiction Detection
+                                <AlertTriangle className="w-5 h-5" /> Contradictions repérées
                             </h2>
                             <div className="space-y-4">
                                 {hypothesis.contradictions.map((c: any, i: number) => (
@@ -583,7 +587,7 @@ export default function HypothesisReport({ hypothesis, onClose }: HypothesisRepo
                     {/* Evidence Snapshot / V3 Evidence Index */}
                     <section>
                         <h2 className="text-lg font-bold text-blue-900 uppercase tracking-wide mb-4 border-b border-slate-200 pb-2 flex items-center gap-2">
-                            <FlaskConical className="w-5 h-5" /> Evidence Snapshot (Oxford Levels)
+                            <FlaskConical className="w-5 h-5" /> Sources et niveaux de preuve
                         </h2>
                         <div className="overflow-hidden rounded-lg border border-slate-200">
                             <table className="w-full text-sm text-left">

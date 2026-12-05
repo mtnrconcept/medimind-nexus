@@ -1,3 +1,4 @@
+import { HypothesisStopButton } from '@/components/ai/HypothesisStopButton';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import AppLayout from '@/components/layout/AppLayout';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -289,44 +290,19 @@ const MOCK_KNOWLEDGE_GRAPH = {
     ]
 };
 
-const MOCK_HYPOTHESES: Hypothesis[] = [
-    {
-        id: '1',
-        hypothesis_id: 'HYP-2024-005',
-        statement: 'Inhiber IL-6 pourrait réduire la progression du Parkinson.',
-        scores: { novelty: 7.5, plausibility: 8, strength: 7, feasibility: 6.5, impact: 8, total: 7.3 },
-        status: 'pending',
-        created_at: '2024-01-15'
-    },
-    {
-        id: '2',
-        hypothesis_id: 'HYP-2024-006',
-        statement: 'La modulation de la voie TREM2 diminue la neuroinflam..',
-        scores: { novelty: 8, plausibility: 7.5, strength: 7, feasibility: 7, impact: 7.5, total: 7.3 },
-        status: 'pending',
-        created_at: '2024-01-16'
-    },
-    {
-        id: '3',
-        hypothesis_id: 'HYP-2024-007',
-        statement: 'Le repositionnement du médicament A améliorerait les symptomes de Parkinson.',
-        scores: { novelty: 6.5, plausibility: 7, strength: 6.5, feasibility: 7, impact: 7, total: 6.7 },
-        status: 'pending',
-        created_at: '2024-01-17'
-    },
-];
-
 // ============================================
 // COMPONENT: OpenAI Streaming Modal
 // ============================================
 
 interface OpenAIStreamingModalProps {
+    jobId: string | null;
+    owner?: string;
     isOpen: boolean;
     streamingContent: string;
     onClose?: () => void;
 }
 
-function OpenAIStreamingModal({ isOpen, streamingContent, onClose }: OpenAIStreamingModalProps) {
+function OpenAIStreamingModal({ isOpen, streamingContent, onClose, jobId, owner }: OpenAIStreamingModalProps) {
     const scrollRef = useRef<HTMLDivElement>(null);
     const [dots, setDots] = useState('');
 
@@ -401,10 +377,10 @@ function OpenAIStreamingModal({ isOpen, streamingContent, onClose }: OpenAIStrea
                         </div>
                         <div>
                             <h2 className="text-lg font-bold bg-gradient-to-r from-blue-400 to-purple-400 bg-clip-text text-transparent">
-                                OpenAI GPT-5.5 analyse{dots}
+                                Analyse des publications{dots}
                             </h2>
                             <p className="text-xs text-slate-400">
-                                Génération d'hypothèse en cours • Streaming actif
+                                Suivi de la génération d’hypothèse
                             </p>
                         </div>
                         <div className="ml-auto flex items-center gap-2">
@@ -448,25 +424,9 @@ function OpenAIStreamingModal({ isOpen, streamingContent, onClose }: OpenAIStrea
                     )}
                 </div>
 
-                {/* Footer with progress indicator */}
-                <div className="relative px-6 py-3 border-t border-blue-500/20 bg-gradient-to-r from-slate-900/80 to-slate-800/80">
-                    <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2 text-xs text-slate-400">
-                            <Activity className="w-4 h-4 text-green-500 animate-pulse" />
-                            <span>{streamingContent.length.toLocaleString()} caractères générés</span>
-                        </div>
-                        <div className="flex items-center gap-2">
-                            <div className="h-1 w-32 bg-slate-700 rounded-full overflow-hidden">
-                                <div
-                                    className="h-full bg-gradient-to-r from-blue-500 to-purple-500 rounded-full transition-all duration-300"
-                                    style={{
-                                        width: `${Math.min(100, (streamingContent.length / 20000) * 100)}%`,
-                                        animation: 'shimmer 2s linear infinite'
-                                    }}
-                                />
-                            </div>
-                        </div>
-                    </div>
+                <div className="relative flex flex-wrap items-start justify-between gap-3 border-t border-blue-500/20 px-6 py-3 text-white">
+                    <HypothesisStopButton key={jobId} jobId={jobId} owner={owner} />
+                    <Button type="button" variant="secondary" size="sm" onClick={onClose}>Continuer en arrière-plan</Button>
                 </div>
             </div>
 
@@ -1692,8 +1652,14 @@ function HypothesisPanel({
                 </div>
             </CardHeader>
             <CardContent>
+                <details className="mb-3 text-sm">
+                    <summary className="cursor-pointer font-medium">Comment utiliser les hypothèses ?</summary>
+                    <p className="mt-2">Posez une question précise en indiquant la population et ce que vous voulez observer. La recherche peut lancer automatiquement une hypothèse. Si une génération est en cours, retrouvez-la dans Activité IA.</p>
+                    <p className="mt-2">Ouvrez une piste et lisez son résumé, puis ses sources et ses contradictions. Le score aide à choisir quoi vérifier en premier. Une piste doit être validée avant toute décision de soin.</p>
+                </details>
                 <ScrollArea className="h-[250px]">
                     <div className="space-y-2">
+                        {hypotheses.length === 0 && <p className="text-sm text-muted-foreground">Aucune hypothèse chargée.</p>}
                         {hypotheses.map(h => {
                             const isCompared = comparedIds?.includes(h.id);
                             return (
@@ -2767,12 +2733,12 @@ const DiscoveryPlatform = () => {
 
 
     // State
-    const [stats, setStats] = useState({ articles: 256, hypotheses: 14, trials: 32 });
+    const [stats, setStats] = useState({ articles: 256, hypotheses: 0, trials: 32 });
     const [newsItems] = useState<NewsItem[]>(MOCK_NEWS);
     const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
     const [isSearching, setIsSearching] = useState(false);
     const [isGeneratingHypotheses, setIsGeneratingHypotheses] = useState(false);
-    const [hypotheses, setHypotheses] = useState<Hypothesis[]>(MOCK_HYPOTHESES);
+    const [hypotheses, setHypotheses] = useState<Hypothesis[]>([]);
     const [selectedHypothesis, setSelectedHypothesis] = useState<Hypothesis | undefined>();
     const [knowledgeGraph, setKnowledgeGraph] = useState(MOCK_KNOWLEDGE_GRAPH);
 
@@ -2790,10 +2756,12 @@ const DiscoveryPlatform = () => {
     const [comparedHypothesisIds, setComparedHypothesisIds] = useState<string[]>([]);
 
     // OpenAI Streaming Modal State
+    const [hypothesisJobId, setHypothesisJobId] = useState<string | null>(null);
     const [streamingContent, setStreamingContent] = useState<string>('');
 
     useEffect(() => {
         setIsGeneratingHypotheses(false);
+        setHypothesisJobId(null);
         setStreamingContent('');
         return () => {
             hypothesisObservation.current?.abort();
@@ -3169,13 +3137,15 @@ const DiscoveryPlatform = () => {
             if (!jobData.job_id) throw new Error('Aucun identifiant de tâche reçu.');
             if (controller.signal.aborted) return;
 
+            setHypothesisJobId(jobData.job_id);
             const result = await aiTransport.observe<{ hypothesis_id: string }>(jobData.job_id, {
                 owner: session.user.id,
                 signal: controller.signal,
                 onProgress: job => {
                     if (!controller.signal.aborted) setStreamingContent([
                         job.stalled ? 'Suivi interrompu, résultat à vérifier dans Activité IA.' : job.progress_message || 'Génération en arrière-plan…',
-                        `${Math.round(job.progress_percentage ?? 0)} %`,
+                        job.progress_percentage === 80 ? 'En attente de la réponse OpenAI. Le temps restant est inconnu.' :
+                            `${Math.round(job.progress_percentage ?? 0)} %`,
                     ].join('\n'));
                 },
             });
@@ -3233,10 +3203,14 @@ const DiscoveryPlatform = () => {
             setSelectedHypothesis(newHypothesis);
             setIsReportModalOpen(true);
         } catch (error) {
-            if (!controller.signal.aborted) toast.error(error instanceof Error ? error.message : 'La génération est indisponible. Consultez Activité IA.');
+            if (!controller.signal.aborted) {
+                if (error instanceof Error && error.message === 'Analyse arrêtée à votre demande.') toast.info(error.message);
+                else toast.error(error instanceof Error ? error.message : 'La génération est indisponible. Consultez Activité IA.');
+            }
         } finally {
             if (hypothesisObservation.current === controller) {
                 hypothesisObservation.current = null;
+                setHypothesisJobId(null);
                 setIsGeneratingHypotheses(false);
             }
         }
@@ -3762,6 +3736,8 @@ const DiscoveryPlatform = () => {
                 {/* OpenAI Streaming Modal */}
                 <OpenAIStreamingModal
                     isOpen={isGeneratingHypotheses}
+                    jobId={hypothesisJobId}
+                    owner={user?.id}
                     streamingContent={streamingContent}
                     onClose={() => setIsGeneratingHypotheses(false)}
                 />
