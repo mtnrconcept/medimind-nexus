@@ -84,12 +84,14 @@ def boltz(device):
     cache = Path.home()/".boltz"
     with tempfile.TemporaryDirectory() as tmp:
         binary=Path(os.sys.executable).with_name("boltz")
-        subprocess.run([binary,"predict",data,"--model","boltz2","--accelerator",device,"--devices","1",
-                        "--seed","41","--num_workers","0","--no_kernels","--out_dir",tmp,"--cache",cache],
+        runner=[os.sys.executable,ROOT/"boltz_cpu_control.py"] if device=="cpu" else [binary,"predict"]
+        subprocess.run([*runner,data,"--model","boltz2","--accelerator",device,"--devices","1",
+                        "--recycling_steps","2","--sampling_steps","64","--seed","41","--num_workers","0","--no_kernels","--out_dir",tmp,"--cache",cache],
                        timeout=3600,check=True,env={**os.environ,"OMP_NUM_THREADS":"2","MKL_NUM_THREADS":"2"})
         cif, = Path(tmp).rglob("*_model_0.cif")
         metrics=compare_structure(cif,device)
-        archive(cif,".cif")
+        metrics.update(sampling_steps=64,recycling_steps=2,precision="fp32" if device=="cpu" else "bf16-mixed")
+        metrics["artifact"]=archive(cif,".cif")
         return metrics
 
 
@@ -166,7 +168,7 @@ def run(name,requested="auto", prediction=None):
         inputs["qdk"]=version("qdk")
     elif name=="boltz":
         device=select_device(requested) if prediction is None else "archived"
-        inputs.update(device=device,boltz=version("boltz"), torch=version("torch"), experiment=digest(ROOT/"benchmarks/fkbp12-fk506.yaml"),
+        inputs.update(cpu_adapter=digest(ROOT/"boltz_cpu_control.py"),device=device,boltz=version("boltz"), torch=version("torch"), experiment=digest(ROOT/"benchmarks/fkbp12-fk506.yaml"),
                       reference=digest(TOOLS/"1fkf.pdb"))
         if prediction is not None:
             inputs["prediction_sha256"]=digest(prediction)
