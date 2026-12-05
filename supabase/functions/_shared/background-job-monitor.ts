@@ -69,6 +69,7 @@ export type BackgroundMonitorState = {
   pauseReason?: 'monitor_budget';
   resumePhase?: Exclude<Phase, 'paused'>;
   aggregateProgress?: boolean;
+  stopRequested?: boolean;
 };
 
 export interface BackgroundJobStore {
@@ -78,6 +79,7 @@ export interface BackgroundJobStore {
 
 export interface BackgroundMonitorRuntime {
   store: BackgroundJobStore;
+  cancel?(id: string): Promise<string>;
   retrieve(job: BackgroundJobRow): Promise<AIBackgroundPollResult>;
   dispatch(job: BackgroundJobRow, lease: string, finalize: boolean): Promise<void>;
   relay(id: string, deadlineAt?: number, notBefore?: number): Promise<void>;
@@ -109,6 +111,7 @@ type JobOptions = {
   functionName: string;
   corsHeaders?: Record<string, string>;
   allowLegacyToken?: boolean;
+  cancelHypothesis?: (id: string) => Promise<string>;
   /** Optional compatibility projection; the canonical job remains authoritative. */
   syncJob?: (job: BackgroundJobRow, signal?: AbortSignal) => Promise<void>;
 };
@@ -223,6 +226,49 @@ async function transition(
   });
 }
 
+const STOPPED = 'Analyse arrêtée à votre demande.';
+const STOP_PENDING = 'Arrêt demandé. Vérification auprès du moteur de calcul…';
+
+export async function requestHypothesisStop(store: BackgroundJobStore, id: string, owner: string) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const job = await store.load(id);
+    if (!job || !owner || job.requested_by !== owner || job.function_name !== 'hypothesis-processor' ||
+        job.analysis_mode !== 'hypothesis_generation') return { status: 404, message: 'Analyse introuvable.' };
+    if (!['queued', 'processing'].includes(job.status)) {
+      return { status: 200, message: job.error_message === STOPPED ? STOPPED : 'Cette analyse est déjà terminée.' };
+    }
+    const state = readBackgroundMonitorState(job);
+    if (state.phase === 'finalizing' || job.provider_status === 'completed') {
+      return { status: 200, message: 'Calcul déjà terminé. Le rapport est en cours de sauvegarde.' };
+    }
+    if (state.stopRequested || await transition(store, job, { stopRequested: true }, { progress_message: STOP_PENDING })) {
+      return { status: 202, message: STOP_PENDING };
+    }
+  }
+  return { status: 409, message: 'La tâche vient de changer. Réessayez.' };
+}
+
+// Workers keep their lease while an already-submitted creation returns its response ID.
+export async function advanceHypothesisStop(job: BackgroundJobRow, state: BackgroundMonitorState,
+  store: BackgroundJobStore, cancel: (id: string) => Promise<string>, now: number) {
+  if (!state.stopRequested || job.function_name !== 'hypothesis-processor') return false;
+  const ambiguous = !job.provider_response_id && job.status === 'processing' &&
+    (state.workerClaimed === true || (state.workerClaimed === undefined && state.phase !== 'queued'));
+  if (ambiguous && (state.workerUntil ?? 0) > now) return true;
+  const status = job.provider_response_id ? await cancel(job.provider_response_id) : 'not_submitted';
+  if (status === 'completed') {
+    await transition(store, job, { stopRequested: false }, { provider_status: status,
+      progress_message: 'Calcul déjà terminé. Sauvegarde du rapport en cours.' }, now);
+  } else if (['not_submitted', 'cancelled', 'failed', 'incomplete'].includes(status)) {
+    const message = ambiguous ? 'Suivi arrêté. OpenAI n’a pas confirmé le lancement du calcul.' : STOPPED;
+    await transition(store, job, { phase: 'finished', workerLease: null, workerUntil: 0 }, {
+      status: 'failed', provider_status: ambiguous ? 'unknown' : status, completed_at: new Date(now).toISOString(),
+      progress_message: message, error_message: message,
+    }, now);
+  }
+  return true;
+}
+
 /** One short watchdog invocation. All state needed by its successor is in DB. */
 export async function monitorBackgroundJob(id: string, runtime: BackgroundMonitorRuntime): Promise<void> {
   const { store } = runtime;
@@ -324,6 +370,13 @@ export async function monitorBackgroundJob(id: string, runtime: BackgroundMonito
         if (paused) { relay = false; break; }
         continue;
       }
+      if (runtime.cancel && state.stopRequested && job.function_name === 'hypothesis-processor') {
+        try {
+          await advanceHypothesisStop(job, state, store, runtime.cancel, now());
+        } catch { /* Retry only the cancellation of the same provider operation. */ }
+        await pause(2500);
+        continue;
+      }
       if ((state.workerUntil ?? 0) > now()) { await pause(2500); continue; }
 
       if (!job.provider_response_id) {
@@ -417,7 +470,7 @@ export async function monitorBackgroundJob(id: string, runtime: BackgroundMonito
         if (now() + STORE_OPERATION_TIMEOUT_MS + RELAY_BUDGET_MS > invocationDeadline) break;
         const release: Partial<BackgroundMonitorState> = { watchdogId: null, watchdogUntil: 0 };
         const patch: Record<string, unknown> = {};
-        if (undispatched && currentState.workerLease === undispatched.lease && currentState.workerClaimed === false) {
+        if (['queued', 'processing'].includes(current.status) && undispatched && currentState.workerLease === undispatched.lease && currentState.workerClaimed === false) {
           Object.assign(release, { phase: undispatched.phase, workerLease: null, workerUntil: 0, workerClaimed: false });
           Object.assign(patch, { status: undispatched.status, provider_status: undispatched.providerStatus });
         }
@@ -442,7 +495,7 @@ export async function claimBackgroundWorker(
   const job = await store.load(id);
   if (!job || ['progressive_matrix', 'astra_cross_matrix'].includes(job.analysis_mode ?? '') || job.public_token !== token || job.status !== 'processing') return null;
   const state = readBackgroundMonitorState(job, now);
-  if (!lease || state.workerLease !== lease || state.workerClaimed || (state.workerUntil ?? 0) <= now ||
+  if (state.stopRequested || !lease || state.workerLease !== lease || state.workerClaimed || (state.workerUntil ?? 0) <= now ||
       !['starting', 'finalizing'].includes(state.phase)) return null;
   return await transition(store, job, { workerClaimed: true }, {}, now);
 }
@@ -569,6 +622,7 @@ export function startBackgroundJobMonitor(options: JobOptions, id: string, resum
 function createRuntime(options: JobOptions, startedAt?: number): BackgroundMonitorRuntime {
   return {
     startedAt,
+    cancel: options.cancelHypothesis,
     store: createStore(options.supabase, options.functionName, options.syncJob, true),
     retrieve: job => retrieveBackgroundAI(job.provider_response_id!, { model: job.model ?? undefined,
       reasoningEffort: job.reasoning_effort }),
@@ -677,6 +731,13 @@ export async function prepareBackgroundJobRequest<T extends NativeJobPayload>(
   }
   const id = incoming.jobId;
   const store = createStore(options.supabase, options.functionName, options.syncJob);
+  if (incoming.action === 'stop' && options.cancelHypothesis && options.functionName === 'hypothesis-processor') {
+    if (req.method !== 'POST' || !id || !UUID.test(id)) return stop(json({ error: 'Requête invalide.' }, 400));
+    if (!actor.userId) return stop(json({ error: 'Session utilisateur requise.' }, 403));
+    const reply = await requestHypothesisStop(store, id, actor.userId);
+    if (reply.status === 202) startBackgroundJobMonitor(options, id, true);
+    return stop(json(reply.status >= 400 ? { error: reply.message } : { message: reply.message }, reply.status));
+  }
   if (incoming.action === 'monitor') {
     if (!id || !UUID.test(id)) return stop(json({ error: 'Invalid jobId' }, 400));
     const notBefore = typeof incoming._monitorNotBefore === 'number' && Number.isFinite(incoming._monitorNotBefore)

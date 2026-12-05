@@ -853,6 +853,24 @@ export async function startBackgroundAI(
   };
 }
 
+/** Stop this stored Responses API operation. A completion racing the POST is preserved. */
+export async function cancelBackgroundAI(id: string): Promise<string> {
+  const key = Deno.env.get('OPENAI_API_KEY');
+  if (!key || !/^resp_[A-Za-z0-9_-]+$/.test(id)) throw new Error('Annulation OpenAI indisponible.');
+  const url = OPENAI_RESPONSES_URL + '/' + encodeURIComponent(id);
+  const readStatus = async (response: Response) => {
+    const data = await readOpenAIJson(response, 'background stop');
+    if (data.id !== id || typeof data.status !== 'string') throw new Error('État OpenAI non confirmé.');
+    return data.status;
+  };
+  try {
+    return await withOpenAIRequest(url + '/cancel', key, { method: 'POST' }, 10000, readStatus);
+  } catch {
+    // Includes a lost cancellation acknowledgement and an already-terminal response.
+    return await withOpenAIRequest(url, key, { method: 'GET' }, 10000, readStatus);
+  }
+}
+
 export async function retrieveBackgroundAI(
   responseId: string,
   options: AICallOptions = {},

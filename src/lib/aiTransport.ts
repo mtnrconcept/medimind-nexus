@@ -239,6 +239,20 @@ export function createAITransport(options: AITransportOptions) {
     return { id: reference.id! };
   }
 
+  async function stopHypothesis(jobId: string, owner: string): Promise<string> {
+    const auth = await session(owner);
+    const headers = new Headers({ Authorization: 'Bearer ' + auth.accessToken, 'Content-Type': 'application/json' });
+    if (options.publicKey) headers.set('apikey', options.publicKey);
+    const response = await fetcher(baseUrl + '/functions/v1/hypothesis-processor', {
+      method: 'POST', headers, body: JSON.stringify({ action: 'stop', jobId }), signal: AbortSignal.timeout(20000),
+    });
+    const data = await response.json();
+    await session(owner);
+    if (!response.ok || typeof data.message !== 'string') throw new Error(data.error || 'Arrêt non confirmé. Réessayez.');
+    notify();
+    return data.message;
+  }
+
   async function stopBatch(jobId: string, settings: { owner: string; signal?: AbortSignal }): Promise<AIToolStatus> {
     const result = await waitForAIRequest(() => request<AIToolStatus>({ action: 'batch.stop', jobId }, settings.owner, { method: 'POST' }), settings.signal, 30_000);
     notify();
@@ -347,6 +361,7 @@ export function createAITransport(options: AITransportOptions) {
     observe,
     startBatch,
     stopBatch,
+    stopHypothesis,
     list: (owner?: string) => request<{ jobs: AIToolJob[] }>({ action: 'list' }, owner),
     subscribe: (listener: () => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; },
   };
