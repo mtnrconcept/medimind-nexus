@@ -167,7 +167,7 @@ async function research(input: ResearchInput, services: ResearchServices, send: 
         model = response.model; provider = response.provider;
         const needsReview = graph.exploration.rejected_edges > 0 || graph.exploration.truncated ||
             (graph.edges.length === 0 && statuses.some(status => status.records.some(record => record.content_level === 'abstract' || record.content_level === 'web'))) ||
-            graph.edges.some(edge => edge.polarity === 'contradicts' || edge.polarity === 'mixed' || edge.evidence.status === 'conflicting');
+            graph.edges.some(edge => edge.qualifier === 'unverified' || edge.polarity === 'contradicts' || edge.polarity === 'mixed' || edge.evidence.status === 'conflicting');
         const remaining = 118_000 - (Date.now() - start);
         if (needsReview && remaining >= 20_000) {
             send({ type: 'progress', stage: 'review', message: 'Vérification complémentaire des relations et des sources.', progress: 85 });
