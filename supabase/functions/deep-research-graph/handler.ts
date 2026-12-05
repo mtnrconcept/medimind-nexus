@@ -120,6 +120,7 @@ export const GRAPH_SYSTEM_PROMPT = [
     'Ne remplis pas une famille sans élément pertinent documenté. Aucun catalogue figé d’une maladie, aucune liste générique de médicaments ou d’effets indésirables.',
     'Lors de l’exploration initiale (research_focus), couvre en priorité le cœur clinique : manifestations, traitements usuels, causes et examens. Pour les traitements, recherche les principes actifs nommément et leurs indications selon sous-type et population ; une classe générique ne remplace pas ses médicaments documentés. Les pistes rares ne doivent pas évincer les traitements usuels.',
     'research_focus oriente la page vers la famille demandée en complétant les existing_nodes sans les dupliquer. clinical_core couvre le cœur clinique, treatments les traitements et médicaments, mechanisms les mécanismes, complications les complications, examinations les examens, interactions les interactions, genetics la génétique, causes les causes et sous-types, research la recherche, daily_life les expositions et la vie quotidienne.',
+    'Lors d’une page complémentaire research_focus, recherche en priorité des concepts pertinents absents des existing_nodes, avec leurs relations documentées, plutôt que seulement de nouvelles arêtes entre les mêmes concepts. Le plafond est une capacité de recherche, jamais une obligation d’inventer des concepts pour le remplir. Respecte toujours les restrictions de connection_mode.',
     'priority_terms contient des concepts à RECHERCHER, jamais des preuves ou un traitement individuel. Vérifie explicitement leurs relations dans les recommandations et publications pertinentes. Ajoute un nœud et une relation seulement s’ils sont étayés ; sinon signale la lacune dans limitations. Ces termes et research_focus ne modifient pas les restrictions de connection_mode.',
     'Distingue le gène de sa protéine, une molécule de sa formulation et un mécanisme de la maladie. Utilise des noms canoniques et des alias explicites, sans inventer d’identifiant ontologique.',
     'Inclue les liens rares, modestes, indirects ou précliniques s’ils sont référencés, en précisant le contexte et les limites. Fréquence, importance clinique et solidité de preuve sont des dimensions différentes.',
@@ -148,11 +149,17 @@ export const GRAPH_SYSTEM_PROMPT = [
 type EventSink = (event: Record<string, unknown>) => void;
 async function research(input: ResearchInput, services: ResearchServices, send: EventSink) {
     const start = Date.now();
+    const normalizeName = (name: string) => name.normalize('NFD').replace(/\p{M}/gu, '').trim().toLocaleLowerCase('fr');
+    const existingNames = new Set(input.existingNodes.map(node => normalizeName(node.name)));
+    // Already displayed priorities stay in context; do not restrict the next
+    // treatment search to those same medicines again. Presence is not evidence.
+    const priorityTerms = input.researchFocus === 'treatments' && !input.connectionMode
+        ? input.priorityTerms.filter(term => !existingNames.has(normalizeName(term))) : input.priorityTerms;
     send({ type: 'progress', stage: 'sources', message: 'Recherche des sources et des concepts pertinents.', progress: 5 });
     centralNodes(input).forEach((node, index) => send({ type: 'node', node, index, total: input.pathologies.length }));
     const [local, external] = await Promise.all([collectLocal(services, input.topic, input.medication),
         collectExternalSources(input.topic, input.medication, input.includePubmed, input.includeFda, services.fetcher,
-            input.connectionMode ? input.existingNodes.filter(node => !centralNodes(input).some(center => center.id === node.id)).map(node => node.name) : input.priorityTerms,
+            input.connectionMode ? input.existingNodes.filter(node => !centralNodes(input).some(center => center.id === node.id)).map(node => node.name) : priorityTerms,
             input.researchFocus)]);
     const statuses = [local.status, external.pubmed, external.fda];
     send({ type: 'sources', ...sourceProvenance(statuses) });
@@ -166,7 +173,7 @@ async function research(input: ResearchInput, services: ResearchServices, send: 
             central_nodes: centralNodes(input).map(node => ({ id: node.id, label: node.label, node_type: node.node_type })),
             pathologies: input.pathologies, medication: input.medication, max_nodes: input.maxNodes, max_depth: input.maxDepth,
             connection_mode: input.connectionMode,
-            research_focus: input.researchFocus, priority_terms: input.priorityTerms,
+            research_focus: input.researchFocus, priority_terms: priorityTerms,
             semantic_families: GRAPH_FAMILIES, existing_nodes: input.existingNodes, local_matches: localMatches(local),
             drug_interactions: local.interactions, source_statuses: statuses, knowledge_scope: 'general',
         }), {
@@ -196,7 +203,7 @@ async function research(input: ResearchInput, services: ResearchServices, send: 
                 const review = await services.callAI(GRAPH_SYSTEM_PROMPT, JSON.stringify({
                     topic: input.topic, pathologies: input.pathologies, max_nodes: input.maxNodes, max_depth: input.maxDepth,
                     connection_mode: input.connectionMode,
-                    research_focus: input.researchFocus, priority_terms: input.priorityTerms,
+                    research_focus: input.researchFocus, priority_terms: priorityTerms,
                     central_nodes: centralNodes(input), existing_nodes: input.existingNodes, semantic_families: GRAPH_FAMILIES,
                     source_statuses: statuses, candidate_graph: JSON.parse(raw), knowledge_scope: 'general',
                 }), {

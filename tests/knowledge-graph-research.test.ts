@@ -47,6 +47,33 @@ test('invalid research focus and unbounded priorities are rejected before a mode
   }
 });
 
+test('treatment coverage broadens beyond priority medicines already present in the accumulated graph', async () => {
+  const deps = services({ nodes: [node('root', 'Maladie exemple', 'PATHOLOGY')], edges: [] });
+  let query = '';
+  const prompts: Record<string, unknown>[] = [];
+  deps.fetcher = async url => {
+    query = new URL(url).searchParams.get('term') ?? '';
+    return Response.json({ esearchresult: { count: '0', idlist: [] } });
+  };
+  deps.callAI = async (_system, prompt) => {
+    prompts.push(JSON.parse(prompt));
+    return { text: JSON.stringify({ nodes: [node('root', 'Maladie exemple', 'PATHOLOGY')], edges: [] }), model: 'test', provider: 'stub' };
+  };
+  const existing_nodes = [{ id: 'root', name: 'Maladie exemple', node_type: 'PATHOLOGY' },
+    { id: 'drug1', name: 'Ciclosporine', node_type: 'MEDICATION' }, { id: 'drug2', name: 'prednisolone', node_type: 'MEDICATION' }];
+  await handleResearchRequest(request({ include_pubmed: true, include_web: false, research_focus: 'treatments',
+    priority_terms: ['ciclosporine', 'prednisolone'], existing_nodes }), deps);
+  assert.deepEqual(prompts[0].priority_terms, []);
+  assert.match(query, /therapy OR treatment OR guideline/);
+  assert.doesNotMatch(query, /ciclosporine|prednisolone/i);
+  assert.deepEqual(prompts[0].existing_nodes, existing_nodes);
+  await handleResearchRequest(request({ include_pubmed: true, include_web: false, research_focus: 'treatments',
+    priority_terms: ['ciclosporine', 'prednisolone'], existing_nodes: existing_nodes.slice(0, 2) }), deps);
+  assert.deepEqual(prompts.at(-1)!.priority_terms, ['prednisolone'], 'A missing priority must still be searched');
+  assert.match(query, /prednisolone/i);
+  assert.doesNotMatch(query, /ciclosporine/i);
+});
+
 test('manual connection mode only returns cited focus-to-existing links and never grows a new graph', async () => {
   const graph = { nodes: [node('manual', 'NPHS1', 'GENE'), node('foreign', 'Autre concept', 'DRUG')],
     edges: [link('manual', 'root'), link('manual', 'protein', 'ENCODES'), link('foreign', 'root', 'TREATS'), link('root', 'protein')] };

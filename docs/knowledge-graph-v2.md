@@ -168,3 +168,8 @@ Fichiers modifiés pour ce correctif :
 Ordre de livraison : mettre à jour la fonction Supabase `deep-research-graph`, puis publier le frontend en aperçu Vercel et vérifier le parcours connecté. La fonction est partagée par les déploiements existants. Aucune migration ni modification des droits n’est nécessaire. La nouvelle fonction reste compatible avec les requêtes antérieures. Retour arrière : rétablir les modules serveur précédents et le frontend précédent.
 
 La branche de travail part de la version de l’aperçu existant (PR 63, commit 3d8fdb1), qui comporte déjà les niveaux sémantiques, la caméra 3D et les parcours de connexion manuelle. Ces changements antérieurs ne sont pas fusionnés dans main. La publication de la nouvelle branche a été refusée par le contrôle automatique en attente d’autorisation explicite ; aucune mise à jour serveur ni mise en production n’a été effectuée pour ce correctif.
+
+
+### Élargissement des pages complémentaires
+
+L’essai réel du premier aperçu a retrouvé prednisolone et ciclosporine dès le premier groupe, avec leurs relations. Il a aussi montré que la deuxième recherche de traitements restait restreinte aux deux mêmes priorités bibliographiques. Le serveur exclut désormais de la liste des priorités de recherche les noms déjà présents, tout en les conservant dans `existing_nodes`. La requête bibliographique peut ainsi couvrir les autres traitements. Une priorité encore absente reste recherchée ; les modes de connexion manuelle gardent leurs restrictions. Les instructions demandent des concepts supplémentaires pertinents et sourcés sans imposer de remplir le plafond. Le nouveau test couvre les deux priorités présentes et une priorité encore absente.
