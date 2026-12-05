@@ -307,3 +307,17 @@ test('streaming returns progress and source states before synthesis resolves, th
     assert.equal(events.at(-1).research_summary, result.research_summary);
   } finally { resolveAI({ text: JSON.stringify(result), model: 'test', provider: 'stub' }); await pending; }
 });
+
+test('compact asthma request bounds web work and exposes a timeout without leaking clinical input', async () => {
+  const deps = services({});
+  deps.callAI = async (_system, _prompt, options) => {
+    assert.equal(options.webSearch?.maxToolCalls, 2);
+    assert.equal(options.reasoningEffort, 'low');
+    throw new Error('request timed out: private input');
+  };
+  const data = await (await handleResearchRequest(request({ topic: 'asthme', max_nodes: 8 }), deps)).json();
+  assert.equal(data.research_status, 'unavailable');
+  assert.match(data.research_summary, /Délai/);
+  assert.doesNotMatch(JSON.stringify(data), /private input/);
+  assert.equal(data.edges.length, 0);
+});

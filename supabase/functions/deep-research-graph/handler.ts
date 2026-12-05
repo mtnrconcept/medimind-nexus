@@ -138,6 +138,7 @@ async function research(input: ResearchInput, services: ResearchServices, send: 
     send({ type: 'sources', ...sourceProvenance(statuses) });
     send({ type: 'progress', stage: 'synthesis', message: 'Analyse des relations, des populations et des références.', progress: 30 });
     let model = 'fallback', provider = 'none', failed = false;
+    const compact = input.maxNodes <= 18;
     let graph: ReturnType<typeof normalizeGraph>;
     try {
         const response = await services.callAI(GRAPH_SYSTEM_PROMPT, JSON.stringify({
@@ -147,14 +148,14 @@ async function research(input: ResearchInput, services: ResearchServices, send: 
             semantic_families: GRAPH_FAMILIES, existing_nodes: input.existingNodes, local_matches: localMatches(local),
             drug_interactions: local.interactions, source_statuses: statuses, knowledge_scope: 'general',
         }), {
-            model: REVIEW_MODEL, forceModel: true, reasoningEffort: 'high', maxTokens: 65_536,
+            model: REVIEW_MODEL, forceModel: true, reasoningEffort: compact ? 'low' : 'high', maxTokens: compact ? 16_384 : 65_536,
             clinicalTask: 'treatment_general', hasExternalEvidence: statuses.some(status => status.records.length > 0),
             elementCount: input.pathologies.length + input.existingNodes.length,
             responseFormat: GRAPH_RESPONSE_FORMAT,
             // Leave time inside the durable transport's 130s budget to save the terminal events.
             timeoutMs: Math.min(MAX_DIRECT_AI_TIMEOUT_MS, Math.max(1000, 118_000 - (Date.now() - start))),
             ...(input.includeWeb ? { webSearch: { allowedDomains: GRAPH_WEB_DOMAINS, required: true,
-                searchContextSize: 'high' as const, externalWebAccess: true, maxToolCalls: 8 } } : {}),
+                searchContextSize: compact ? 'medium' as const : 'high' as const, externalWebAccess: true, maxToolCalls: compact ? 2 : 8 } } : {}),
         });
         statuses.push(webSourceStatus(response, input.includeWeb));
         send({ type: 'sources', ...sourceProvenance(statuses) });
@@ -163,13 +164,20 @@ async function research(input: ResearchInput, services: ResearchServices, send: 
         if (!raw || raw.length > 2_000_000) throw new Error('Invalid graph output');
         graph = normalizeGraph(JSON.parse(raw), input, statuses);
         model = response.model; provider = response.provider;
-    } catch {
+    } catch (error) {
+        const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined;
+        const reason = error instanceof Error && /timed out|timeout/i.test(error.message)
+            ? 'Délai de synthèse dépassé.'
+            : error instanceof SyntaxError ? 'La synthèse a renvoyé un document illisible.'
+            : typeof status === 'number' && Number.isInteger(status) ? `Le fournisseur IA a répondu HTTP ${status}.`
+            : 'La synthèse des relations est indisponible ou incomplète.';
+        console.warn('[deep-research-graph]', reason);
         failed = true;
         if (!statuses.some(status => status.source === 'OpenAI web_search')) statuses.push(webSourceStatus({}, input.includeWeb));
         // Never repair a truncated medical claim or promote search matches into
         // relations. Previous pages remain durable; this page is explicitly retryable.
         graph = normalizeGraph({ nodes: centralNodes(input), edges: [],
-            research_summary: 'La synthèse des relations est indisponible ou incomplète. Les centres et les sources consultées sont conservés.',
+            research_summary: reason + ' Les centres et les sources consultées sont conservés.',
             limitations: ['Aucune nouvelle relation médicale n’a été validée pour cette page. Une reprise explicite est possible.'],
         }, input, statuses);
     }
