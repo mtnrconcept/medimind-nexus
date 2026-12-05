@@ -199,3 +199,15 @@
   .kg-progress { top: 80px; font-size: 11px; width: max-content; max-width: calc(100% - 24px); }
 }
 @media (prefers-reduced-motion: reduce) { .kg-spin { animation-duration: 3s; } .kg-explorer *, .kg-explorer *::before, .kg-explorer *::after { scroll-behavior: auto !important; transition: none !important; } }
+.kg-svg, .kg-node-label { touch-action: none; }
+.kg-svg-node, .kg-node-label { cursor: grab; }
+.kg-svg-node:active, .kg-node-label:active { cursor: grabbing; }
+.kg-ring-label { color: #9ab4d2; font-size: 11px; white-space: nowrap; opacity: .8; }
+.kg-add-node-button { flex-shrink: 0; }
+.kg-manual-node-form { border: 1px solid #405b7d; background: #12243b; border-radius: 10px; padding: 14px; margin-bottom: 12px; display: grid; gap: 8px; }
+.kg-manual-node-form h3 { font-weight: 650; margin-bottom: 4px; }
+.kg-manual-node-form p { font-size: 12px; line-height: 1.5; }
+.kg-manual-node-form label { font-size: 12px; color: #c5d5e9; }
+.kg-manual-node-form input, .kg-manual-node-form select { width: 100%; min-height: 38px; border: 1px solid #49607c; border-radius: 6px; padding: 8px; background: #0b1728; color: #e2edf9; }
+.kg-manual-node-form .kg-form-actions { flex-wrap: wrap; }
+@media (max-width: 900px) { .kg-add-node-button span { display: none; } }

@@ -4,8 +4,10 @@ import { ArrowLeft, ArrowRight, BookOpen, Box, ChevronDown, ChevronRight, Compas
 import type { RadialRingsData, RingNode } from '@/types/graph';
 import { GRAPH_FAMILIES, getConnectedPath, getGraphDistances, normalizeKnowledgeGraph,
   type EdgeQualifier, type GraphFamily, type KnowledgeEdge, type KnowledgeNode } from '@/lib/knowledgeGraph/model';
-import { buildConstellationLayout } from '@/lib/knowledgeGraph/layout';
+import type { Point3 } from '@/lib/knowledgeGraph/layout';
+import { buildSemanticLayout, semanticLevels, SEMANTIC_LEVELS, type SemanticLevel } from '@/lib/knowledgeGraph/semanticLevels';
 import type { ResearchGraphData } from '@/lib/knowledgeGraph/researchStream';
+import { MANUAL_NODE_TYPES, MANUAL_BATCH_SIZE, MAX_MANUAL_TARGETS, type ManualNodeInput } from '@/lib/knowledgeGraph/manualNode';
 import type { CameraCommand } from './KnowledgeGraphScene';
 import './knowledge-graph.css';
 
@@ -20,6 +22,8 @@ export interface KnowledgeGraphViewState {
   mode: '3d' | '2d';
   focus: boolean;
   showLabels: boolean;
+  levels?: number[];
+  positions?: Record<string, Point3>;
 }
 export interface KnowledgeGraphExplorerProps {
   data: RadialRingsData;
@@ -30,6 +34,7 @@ export interface KnowledgeGraphExplorerProps {
   onRetry?: () => void;
   onExpandNode?: (node: RingNode) => void;
   onDeepAnalysis?: () => void;
+  onAddNode?: (input: ManualNodeInput) => string;
   onClose?: () => void;
   onSave?: (state: KnowledgeGraphViewState) => void;
   onLoad?: () => void;
@@ -50,6 +55,7 @@ const relationLabels: Record<string, string> = {
   PREVENTS: 'Peut prévenir', SIDE_EFFECT: 'Effet indésirable possible', DRUG_INTERACTION: 'Interaction médicamenteuse',
   INTERACTS_WITH: 'Interagit avec', INTERACTS: 'Interagit avec', INCREASES_EXPOSURE: 'Peut augmenter l’exposition à',
   DECREASES_EXPOSURE: 'Peut diminuer l’exposition à', CONTRAINDICATED_IF: 'Contre-indication selon le contexte',
+  CAUTION_IF: 'Précaution en cas de', DOSE_ADJUSTMENT_IF: 'Adaptation posologique en cas de',
   CONTRAINDICATION: 'Contre-indication selon le contexte', MONITORED_BY: 'Surveillé par', MONITOR_WITH: 'Surveillé par',
   DIAGNOSED_BY: 'Exploré par', ASSESSED_BY: 'Évalué par', ETIOLOGY_INVESTIGATED_BY: 'Cause recherchée par',
   ENCODES: 'Code pour', EXPRESSED_IN: 'Exprimé dans', PART_OF: 'Fait partie de', LOCATED_IN: 'Situé dans',
@@ -57,7 +63,11 @@ const relationLabels: Record<string, string> = {
   RISK_FACTOR_FOR: 'Facteur de risque de', DIFFERENTIAL_OF: 'Diagnostic différentiel de', STUDIED_FOR: 'Étudié dans',
   ASSOCIATED_RISK: 'Risque associé', CORRELATES_WITH: 'Corrélé à', MEASURES: 'Mesure',
 };
-const labelRelation = (edge: KnowledgeEdge) => relationLabels[edge.relationship.toUpperCase()] ?? edge.relationship.replace(/_/g, ' ').toLocaleLowerCase('fr');
+const labelRelation = (edge: KnowledgeEdge) => {
+  if (['CONTRAINDICATION', 'CONTRAINDICATED_IF'].includes(edge.relationship.toUpperCase()) &&
+      (edge.qualifier !== 'established' || !edge.context)) return 'Contre-indication à vérifier';
+  return relationLabels[edge.relationship.toUpperCase()] ?? edge.relationship.replace(/_/g, ' ').toLocaleLowerCase('fr');
+};
 const normalizeText = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('fr').trim();
 const familyConfig = (family: GraphFamily) => GRAPH_FAMILIES.find(item => item.id === family)!;
 const qualifierLabel = (qualifier: EdgeQualifier) => QUALIFIERS.find(item => item.id === qualifier)?.label ?? 'À vérifier';
@@ -86,6 +96,8 @@ function readViewState(value: Partial<KnowledgeGraphViewState> | undefined): Par
     ...(value.mode === '3d' || value.mode === '2d' ? { mode: value.mode } : {}),
     ...(typeof value.focus === 'boolean' ? { focus: value.focus } : {}),
     ...(typeof value.showLabels === 'boolean' ? { showLabels: value.showLabels } : {}),
+    ...(Array.isArray(value.levels) ? { levels: value.levels.filter(item => Number.isInteger(item) && item >= 0 && item <= 5) } : {}),
+    ...(value.positions && typeof value.positions === 'object' ? { positions: Object.fromEntries(Object.entries(value.positions).filter(([, p]) => Array.isArray(p) && p.length === 3 && p.every(n => typeof n === 'number' && Number.isFinite(n) && Math.abs(n) < 10000))) as Record<string, Point3> } : {}),
   };
 }
 
@@ -124,7 +136,7 @@ function EvidenceDetails({ edge }: { edge: KnowledgeEdge }) {
 
 /** Pure explorer: selecting or filtering never invokes a model or reads a patient record. */
 export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances', isLoading = false, progressMessage,
-  error, onRetry, onExpandNode, onDeepAnalysis, onClose, onSave, onLoad, initialViewState }: KnowledgeGraphExplorerProps) {
+  error, onRetry, onExpandNode, onDeepAnalysis, onAddNode, onClose, onSave, onLoad, initialViewState }: KnowledgeGraphExplorerProps) {
   const graph = useMemo(() => normalizeKnowledgeGraph(data), [data]);
   const [view] = useState(() => readViewState(initialViewState));
   const [webglSupported] = useState(supportsWebGL);
@@ -138,19 +150,27 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
   const [webglFailed, setWebglFailed] = useState(!webglSupported);
   const [focus, setFocus] = useState(view.focus ?? false);
   const [showLabels, setShowLabels] = useState(view.showLabels ?? false);
+  const [levels, setLevels] = useState<Set<number>>(() => new Set(view.levels ?? [0, 1, 2, 3, 4, 5]));
+  const [positions, setPositions] = useState<Record<string, Point3>>(() => view.positions ?? {});
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [searchIndex, setSearchIndex] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showIndex, setShowIndex] = useState(false);
+  const [showAddNode, setShowAddNode] = useState(false);
+  const [manualName, setManualName] = useState('');
+  const [manualType, setManualType] = useState('MOLECULE');
+  const [manualError, setManualError] = useState('');
   const [command, setCommand] = useState<CameraCommand>({ type: 'fit', sequence: 0 });
   const details = useRef<HTMLDivElement>(null);
   const searchId = useId();
+  const addNodeId = useId();
   const rootId = graph.nodes.some(node => node.id === centerId) ? centerId : defaultCenter;
   const center = graph.nodes.find(node => node.id === rootId);
   const lookup = useMemo(() => new Map(graph.nodes.map(node => [node.id, node])), [graph]);
-  const layout = useMemo(() => buildConstellationLayout(graph, rootId), [graph, rootId]);
+  const nodeLevels = useMemo(() => semanticLevels(graph, rootId), [graph, rootId]);
+  const layout = useMemo(() => buildSemanticLayout(graph, rootId, nodeLevels, positions, mode), [graph, rootId, nodeLevels, positions, mode]);
   const distances = useMemo(() => getGraphDistances(graph, rootId), [graph, rootId]);
   const familyCounts = useMemo(() => {
     const result = new Map<GraphFamily, number>();
@@ -159,7 +179,8 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
   }, [graph]);
   // Distance is topology, not confidence; qualifiers independently filter real edges.
   const visibleNodes = useMemo(() => graph.nodes.filter(node => node.id === rootId || families.has(node.family)
-    && (maxDepth === null || (distances.get(node.id) ?? Infinity) <= maxDepth)), [graph, rootId, families, maxDepth, distances]);
+    && levels.has(nodeLevels.get(node.id) ?? 0)
+    && (maxDepth === null || (distances.get(node.id) ?? Infinity) <= maxDepth)), [graph, rootId, families, levels, nodeLevels, maxDepth, distances]);
   const visibleNodeIds = useMemo(() => new Set(visibleNodes.map(node => node.id)), [visibleNodes]);
   const visibleEdges = useMemo(() => graph.edges.filter(edge => qualifiers.has(edge.qualifier)
     && visibleNodeIds.has(edge.source) && visibleNodeIds.has(edge.target)), [graph, qualifiers, visibleNodeIds]);
@@ -185,15 +206,15 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
   const research = (data as Partial<ResearchGraphData>).research;
   const dataIssues = graph.diagnostics.danglingEdges.length + graph.diagnostics.invalidNodes.length;
   const changeCamera = (type: CameraCommand['type']) => setCommand(value => ({ type, sequence: value.sequence + 1 }));
-  const resetFilters = () => { setFamilies(new Set(GRAPH_FAMILIES.map(item => item.id))); setQualifiers(new Set(QUALIFIERS.map(item => item.id))); setMaxDepth(null); };
+  const resetFilters = () => { setFamilies(new Set(GRAPH_FAMILIES.map(item => item.id))); setQualifiers(new Set(QUALIFIERS.map(item => item.id))); setLevels(new Set([0, 1, 2, 3, 4, 5])); setMaxDepth(null); };
   const selectNode = (id: string) => {
     setSelectedNodeId(id); setSelectedEdgeId(null); setQuery(''); setSidebarOpen(true);
   };
   const selectSearchResult = (node: KnowledgeNode) => {
-    setFamilies(value => new Set([...value, node.family])); setMaxDepth(null); selectNode(node.id);
+    setFamilies(new Set(GRAPH_FAMILIES.map(item => item.id))); setLevels(new Set([0, 1, 2, 3, 4, 5])); setMaxDepth(null); selectNode(node.id);
   };
   const selectEdge = (id: string) => { setSelectedEdgeId(id); setSelectedNodeId(null); setSidebarOpen(true); };
-  const recenterOn = (id: string) => { setCenterId(id); setMaxDepth(null); changeCamera('fit'); };
+  const recenterOn = (id: string) => { setCenterId(id); setPositions({}); setMaxDepth(null); changeCamera('fit'); };
   const toggleFamily = (family: GraphFamily) => setFamilies(previous => { const next = new Set(previous); if (next.has(family)) next.delete(family); else next.add(family); return next; });
   const toggleQualifier = (qualifier: EdgeQualifier) => setQualifiers(previous => { const next = new Set(previous); if (next.has(qualifier)) next.delete(qualifier); else next.add(qualifier); return next; });
 
@@ -224,6 +245,8 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
             <span>{node.name}<small>{familyConfig(node.family).label} · {node.node_type}</small></span><ArrowRight size={14} /></button>) : <p>Aucun nœud trouvé dans ce graphe.</p>}
         </div>}
       </div>
+      {onAddNode && <button className="kg-secondary-button kg-add-node-button" aria-label="Ajouter un nœud" aria-expanded={showAddNode} disabled={isLoading}
+        onClick={() => { setShowAddNode(value => !value); setSidebarOpen(true); setManualError(''); }}><Plus size={18} /><span>Ajouter un nœud</span></button>}
       {onDeepAnalysis && <button className="kg-analysis-button" aria-label="Analyse approfondie" disabled={isLoading || !graph.nodes.length} onClick={onDeepAnalysis}>
         {isLoading ? <Loader2 size={18} className="kg-spin" /> : <Sparkles size={18} />}<span>Analyse approfondie</span>
       </button>}
@@ -233,12 +256,14 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
       <section className="kg-stage" aria-label="Carte de connaissances" data-testid="knowledge-graph-viewport"
         data-visible-nodes={visibleNodes.length} data-visible-edges={visibleEdges.length} data-mode={mode}>
         <div className="kg-stage-heading"><span className="kg-eyebrow">EXPLORATION SÉMANTIQUE</span><h2>{center?.name || title}</h2>
-          <p>{graph.nodes.length} nœuds · {graph.edges.length} relations</p></div>
+          <p>{graph.nodes.length} nœuds · {graph.edges.length} relations{typeof (data as ResearchGraphData).research?.exploration?.initial_max_nodes === 'number'
+            ? ` · plafond initial ${(data as ResearchGraphData).research.exploration!.initial_max_nodes}` : ''}</p></div>
         <button className="kg-mobile-filter kg-secondary-button" onClick={() => setSidebarOpen(value => !value)} aria-expanded={sidebarOpen}>
           <Filter size={16} />Explorer</button>
         {graph.nodes.length ? <Suspense fallback={<div className="kg-center-state"><Loader2 className="kg-spin" />Chargement de la vue…</div>}>
           <Scene layout={layout} visibleNodeIds={visibleNodeIds} edges={visibleEdges} selectedNodeId={selectedNodeId} selectedEdgeId={selectedEdgeId}
             highlightedNodes={highlightedNodes} highlightedEdges={highlightedEdges} focus={focus} command={command} mode={mode} showLabels={showLabels}
+            onMoveNode={(id, position) => setPositions(previous => ({ ...previous, [id]: position }))}
             onSelectNode={selectNode} onSelectEdge={selectEdge} onSelectFamily={family => { setFamilies(new Set([family as GraphFamily])); setSidebarOpen(true); }}
             onBackground={() => { setSelectedNodeId(null); setSelectedEdgeId(null); }} onFallback={() => { setMode('2d'); setWebglFailed(true); }} />
         </Suspense> : <div className="kg-center-state"><Network size={38} /><h3>{isLoading ? 'Construction du graphe' : 'Aucun concept disponible'}</h3>
@@ -251,7 +276,29 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
       </section>
       <aside className={`kg-sidebar ${sidebarOpen ? 'is-open' : ''}`} aria-label="Explorer le graphe">
         <div className="kg-sidebar-title"><Layers3 size={20} /><h2>Explorer le graphe</h2><button className="kg-icon-button kg-mobile-close" aria-label="Fermer les filtres" onClick={() => setSidebarOpen(false)}><X size={18} /></button></div>
-        <section className="kg-filter-card"><div className="kg-section-title"><h3>Familles de nœuds</h3><button onClick={resetFilters} title="Réinitialiser les filtres" aria-label="Réinitialiser les filtres"><RotateCcw size={14} /></button></div>
+        {showAddNode && onAddNode && <form className="kg-manual-node-form" aria-label="Ajouter un concept" onSubmit={event => {
+          event.preventDefault(); if (isLoading) return;
+          try {
+            const id = onAddNode({ name: manualName, nodeType: manualType });
+            resetFilters(); selectNode(id); setManualName(''); setManualError(''); setShowAddNode(false);
+          } catch (cause) { setManualError(cause instanceof Error ? cause.message : 'Le concept n’a pas pu être ajouté.'); }
+        }}>
+          <h3>Orienter la recherche</h3>
+          <label htmlFor={`${addNodeId}-name`}>Nom du concept</label><input id={`${addNodeId}-name`} required maxLength={200} autoFocus value={manualName} disabled={isLoading} onChange={event => setManualName(event.target.value)} placeholder="Ex. : néphrine" />
+          <label htmlFor={`${addNodeId}-type`}>Type de concept</label><select id={`${addNodeId}-type`} value={manualType} disabled={isLoading} onChange={event => setManualType(event.target.value)}>{MANUAL_NODE_TYPES.map(([type, label]) => <option key={type} value={type}>{label}</option>)}</select>
+          <p>La recherche explore les liens directs et indirects avec le sujet du graphe, y compris via les concepts masqués. Elle recherche les traitements, précautions, symptômes et complications pertinents. Chaque chemin ajouté rejoint un concept existant en quatre liens au maximum.</p>
+          <p className="kg-muted">{2 * Math.ceil(graph.nodes.length / MANUAL_BATCH_SIZE)} groupe(s) de recherche au maximum. Cette action utilise l’IA et peut consommer des crédits. Un concept déjà présent sera réutilisé.</p>
+          {graph.nodes.length > MAX_MANUAL_TARGETS && <p role="alert">La recherche automatique accepte un graphe de {MAX_MANUAL_TARGETS} concepts au maximum.</p>}
+          {manualError && <p role="alert" className="kg-form-error">{manualError}</p>}
+          <div className="kg-form-actions"><button type="button" onClick={() => setShowAddNode(false)}>Annuler</button><button type="submit" disabled={isLoading || !manualName.trim() || graph.nodes.length > MAX_MANUAL_TARGETS}>Ajouter et rechercher les liens</button></div>
+        </form>}
+        <section className="kg-filter-card"><div className="kg-section-title"><h3>Niveaux sémantiques</h3><button onClick={resetFilters} title="Réinitialiser les filtres" aria-label="Réinitialiser les filtres"><RotateCcw size={14} /></button></div>
+          <div className="kg-family-filters">{SEMANTIC_LEVELS.map(item => <label key={item.level}>
+            <input type="checkbox" aria-label={`Niveau ${item.level} : ${item.label}`} checked={levels.has(item.level)} onChange={() => setLevels(previous => { const next = new Set(previous); if (next.has(item.level)) next.delete(item.level); else next.add(item.level); return next; })} />
+            <span>{item.level} · {item.label}</span><small>{[...nodeLevels.values()].filter(level => level === item.level).length}</small>
+          </label>)}<label><input type="checkbox" aria-label="Sans chemin connu" checked={levels.has(0)} onChange={() => setLevels(previous => { const next = new Set(previous); if (next.has(0)) next.delete(0); else next.add(0); return next; })} /><span>Sans chemin connu</span><small>{disconnected}</small></label></div>
+          <p className="kg-muted kg-depth-note">Classement indicatif selon les relations présentes et les familles. Il ne mesure pas la solidité des preuves.</p>
+          <div className="kg-section-title kg-with-divider"><h3>Familles de nœuds</h3></div>
           <div className="kg-family-filters">{GRAPH_FAMILIES.map(family => <label key={family.id} className={!familyCounts.has(family.id) ? 'is-empty' : ''}>
             <input type="checkbox" checked={families.has(family.id)} onChange={() => toggleFamily(family.id)} aria-label={`Famille : ${family.label}`} />
             <span className="kg-dot" style={{ backgroundColor: family.color }} /><span>{family.label}</span><small>{familyCounts.get(family.id) ?? 0}</small>
@@ -278,6 +325,8 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
           </section> : selectedNode ? <section className="kg-detail-card">
             <h3><span className="kg-dot" style={{ backgroundColor: familyConfig(selectedNode.family).color }} />{selectedNode.name}</h3>
             <p className="kg-node-family">{familyConfig(selectedNode.family).label} · {selectedNode.node_type}</p>
+            {selectedNode.properties.manual_concept === true && <p className="kg-muted">Concept ajouté manuellement pour orienter la recherche. Son ajout ne valide aucune relation médicale.</p>}
+            {selectedNode.id !== rootId && <p className="kg-muted">{nodeLevels.get(selectedNode.id) ? `Niveau ${nodeLevels.get(selectedNode.id)} · ${SEMANTIC_LEVELS[(nodeLevels.get(selectedNode.id) as SemanticLevel) - 1].label}` : 'Sans chemin connu vers le centre'}</p>}
             {typeof selectedNode.properties.description === 'string' && <p>{selectedNode.properties.description}</p>}
             {selectedNode.aliases.length > 0 && <p className="kg-muted">Synonymes : {selectedNode.aliases.join(', ')}</p>}
             <div className="kg-selection-actions"><button className="kg-secondary-button" onClick={() => recenterOn(selectedNode.id)}><Compass size={15} />Centrer ici</button>
@@ -287,6 +336,7 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
                 {index > 0 && <button className="kg-path-edge" onClick={() => selectEdge(selectedPath.edgeIds[index - 1])}>Voir le lien <Link2 size={12} /></button>}
                 <button onClick={() => selectNode(id)}>{lookup.get(id)?.name}</button></li>)}</ol></div>}
             {!selectedPath && selectedNode.id !== rootId && <p className="kg-muted">Aucun chemin visible jusqu’au centre avec les filtres actuels.</p>}
+            {selectedNode.properties.manual_concept === true && neighbors.length === 0 && <p className="kg-muted">{isLoading ? 'Recherche de liens en cours…' : 'Aucun lien retourné pour ce concept. Cela ne prouve pas une absence de relation.'}</p>}
             <h4>Relations de ce nœud · {neighbors.length}</h4><ul className="kg-relations-list">{neighbors.map(edge => <li key={edge.id}><button onClick={() => selectEdge(edge.id)}>
               <span className={`kg-mini-line kg-line-key--${edge.qualifier}`} /><span>{lookup.get(edge.source)?.name} {edge.direction === 'undirected' ? '↔' : '→'} {lookup.get(edge.target)?.name}<small>{labelRelation(edge)} · {qualifierLabel(edge.qualifier)}</small></span><ChevronRight size={14} /></button></li>)}</ul>
             {selectedNode.references.length > 0 && <><h4>Références du concept</h4><References references={selectedNode.references} /></>}
@@ -297,6 +347,7 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
         </section>
         {(research?.source_statuses?.length > 0 || research?.limitations?.length > 0 || dataIssues > 0) && <details className="kg-provenance">
           <summary>Sources et état de la recherche {research?.status === 'partial' || research?.status === 'unavailable' ? '· Partiel' : ''}</summary>
+          <p>La recherche ne couvre pas nécessairement toutes les connaissances disponibles. Utilisez « Analyse approfondie » ou « Explorer les liens » pour chercher d’autres relations.</p>
           <p>Une référence retrouvée atteste sa provenance. La qualification de chaque relation reste liée à son contenu et à son contexte.</p>
           {research?.summary && <p>{research.summary}</p>}
           {research?.source_statuses?.map((source, index) => <div key={`${source.source}-${index}`}><strong>{source.source}</strong><span>{({ available: 'Consultée', partial: 'Partielle', empty: 'Aucun résultat retourné', unavailable: 'Indisponible', skipped: 'Non consultée' } as Record<string, string>)[source.status] || 'État inconnu'} · {source.count} notice{source.count > 1 ? 's' : ''}</span>{source.detail && <p>{source.detail}</p>}</div>)}
@@ -310,8 +361,8 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
       <button className="kg-toolbar-action" onClick={() => { if (mode === '2d' && !supportsWebGL()) { setWebglFailed(true); return; } setMode(value => value === '3d' ? '2d' : '3d'); setWebglFailed(false); }} aria-label={`Passer en vue ${mode === '3d' ? '2D' : '3D'}`}><Box size={17} /><span>Vue {mode === '3d' ? '2D' : '3D'}</span></button>
       <label className="kg-label-toggle"><input type="checkbox" checked={showLabels} onChange={event => setShowLabels(event.target.checked)} />Toutes les étiquettes</label>
       <span className="kg-toolbar-count" role="status">{visibleNodes.length}/{graph.nodes.length} nœuds · {visibleEdges.length} liens visibles</span>
-      <span className="kg-gesture-hint">{mode === '3d' ? 'Glisser : tourner · Ctrl + glisser : déplacer' : 'Glisser : déplacer · Molette : zoomer'}</span>
-      <div className="kg-toolbar-end">{onSave && <button onClick={() => onSave({ version: 2, centerId: rootId, families: [...families], qualifiers: [...qualifiers], maxDepth, mode, focus, showLabels })} aria-label="Sauvegarder le graphe" title="Sauvegarder le graphe"><Save size={18} /></button>}
+      <span className="kg-gesture-hint">Maintenir un nœud et glisser pour le déplacer · Glisser le fond pour naviguer</span>
+      <div className="kg-toolbar-end">{onSave && <button onClick={() => onSave({ version: 2, centerId: rootId, families: [...families], qualifiers: [...qualifiers], maxDepth, mode, focus, showLabels, levels: [...levels], positions })} aria-label="Sauvegarder le graphe" title="Sauvegarder le graphe"><Save size={18} /></button>}
         {onLoad && <button onClick={onLoad} aria-label="Charger un graphe" title="Charger un graphe"><FolderOpen size={18} /></button>}
         <span><Network size={17} />Carte de connaissances</span></div>
     </footer>

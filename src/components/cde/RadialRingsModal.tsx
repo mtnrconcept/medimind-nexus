@@ -7,6 +7,8 @@ import type { Database, Json } from '@/integrations/supabase/types';
 import type { RadialRingsData } from '@/types/graph';
 import { KnowledgeGraphExplorer, type KnowledgeGraphViewState } from './knowledge-graph/KnowledgeGraphExplorer';
 import { useKnowledgeGraphSession } from './knowledge-graph/useKnowledgeGraphSession';
+import { InitialNodeLimit } from './knowledge-graph/InitialNodeLimit';
+import { DEFAULT_INITIAL_NODES } from '@/lib/knowledgeGraph/initialResearch';
 
 interface SavedGraphPayload {
   name: string;
@@ -25,13 +27,18 @@ interface RadialRingsModalProps {
   onLoad?: (savedGraph: Database['public']['Tables']['saved_graphs']['Row']) => void;
   initialData?: RadialRingsData;
   initialViewState?: Partial<KnowledgeGraphViewState>;
+  initialMaxNodes?: number;
 }
 type SavedGraphSummary = Pick<Database['public']['Tables']['saved_graphs']['Row'], 'id' | 'name' | 'description' | 'updated_at'>;
 
 /** Compatibility entry point for Discovery, ContinuousDiscovery and advanced research. */
-export default function RadialRingsModal({ isOpen, onClose, pathology, pathologies = [], onSave, onLoad, initialData, initialViewState }: RadialRingsModalProps) {
+export default function RadialRingsModal({ isOpen, onClose, pathology, pathologies = [], onSave, onLoad, initialData, initialViewState, initialMaxNodes }: RadialRingsModalProps) {
   const topics = pathologies.length ? pathologies : pathology ? [pathology] : [];
-  const session = useKnowledgeGraphSession({ isOpen, pathologies: topics, initialData });
+  const [configuredLimit, setConfiguredLimit] = useState(DEFAULT_INITIAL_NODES);
+  const [startedTopic, setStartedTopic] = useState('');
+  const needsSetup = !initialData && initialMaxNodes === undefined && startedTopic !== JSON.stringify(topics);
+  const session = useKnowledgeGraphSession({ isOpen: isOpen && !needsSetup, pathologies: topics, initialData,
+    initialMaxNodes: initialMaxNodes ?? configuredLimit });
   const [viewState, setViewState] = useState(initialViewState);
   const [viewRevision, setViewRevision] = useState(0);
   const [saveOpen, setSaveOpen] = useState(false);
@@ -136,10 +143,16 @@ export default function RadialRingsModal({ isOpen, onClose, pathology, pathologi
         <Dialog.Content className="kg-modal" aria-describedby="kg-dialog-description" onInteractOutside={event => event.preventDefault()}>
           <Dialog.Title className="sr-only">Graphe de connaissances médicales</Dialog.Title>
           <Dialog.Description id="kg-dialog-description" className="sr-only">Exploration par familles, chemins et références. Les boutons d’exploration lancent une recherche complémentaire.</Dialog.Description>
-          <KnowledgeGraphExplorer key={viewRevision} data={session.data} title={topics[0] || graphName}
+          {needsSetup ? <div className="mx-auto my-auto w-full max-w-lg space-y-6 p-8">
+            <h2 className="text-xl font-semibold">Préparer le graphe</h2><p>{topics.join(' · ')}</p>
+            <InitialNodeLimit value={configuredLimit} onChange={setConfiguredLimit} />
+            <div className="flex gap-3"><button className="kg-primary-button" onClick={() => setStartedTopic(JSON.stringify(topics))}>Lancer l’exploration</button>
+              <button className="kg-secondary-button" onClick={onClose}>Fermer</button></div>
+          </div> : <KnowledgeGraphExplorer key={viewRevision} data={session.data} title={topics[0] || graphName}
             isLoading={session.isLoading} progressMessage={session.progressMessage} error={session.error}
             onRetry={session.retry} onExpandNode={session.expandNode} onDeepAnalysis={session.deepAnalysis}
-            onClose={onClose} onSave={beginSave} onLoad={() => void listSaved()} initialViewState={viewState} />
+            onAddNode={session.addManualNode}
+            onClose={onClose} onSave={beginSave} onLoad={() => void listSaved()} initialViewState={viewState} />}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>

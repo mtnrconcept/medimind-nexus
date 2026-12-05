@@ -1,3 +1,4 @@
+import { clinicalBridgeGuidance } from '../_shared/graph-bridge-paths.ts';
 import { readBoundedJson } from '../_shared/bounded-json.ts';
 import { MAX_DIRECT_AI_TIMEOUT_MS } from '../_shared/ai-policy.ts';
 import type { AICallOptions, AIWebSource } from '../_shared/ai-client.ts';
@@ -57,7 +58,9 @@ async function collectLocal(services: ResearchServices, topic: string, medicatio
 type LocalData = Awaited<ReturnType<typeof collectLocal>>;
 interface ResearchInput extends GraphInput {
     medication?: string; includePubmed: boolean; includeFda: boolean; includeWeb: boolean; streaming: boolean;
+    researchFocus?: string; priorityTerms: string[];
 }
+const RESEARCH_FOCUSES = ['clinical_core', 'treatments', 'mechanisms', 'complications', 'examinations', 'interactions', 'genetics', 'causes', 'research', 'daily_life'];
 
 function parseInput(value: unknown): ResearchInput | undefined {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return;
@@ -67,26 +70,34 @@ function parseInput(value: unknown): ResearchInput | undefined {
     const context = input.existing_nodes ?? [];
     const maxNodes = input.max_nodes ?? 150;
     const maxDepth = input.max_depth ?? 3;
+    const priorities = input.priority_terms ?? [];
     if (!Array.isArray(paths) || paths.length > 12 || !paths.every(validTerm) || !Array.isArray(context) || context.length > 600
         || typeof maxNodes !== 'number' || !Number.isInteger(maxNodes) || maxNodes < 1
         || typeof maxDepth !== 'number' || !Number.isInteger(maxDepth) || maxDepth < 1 || maxDepth > 4
         || (input.medication !== undefined && !validMedication(input.medication))
         || (input.topic_type !== undefined && (typeof input.topic_type !== 'string' || !GRAPH_NODE_TYPES.includes(input.topic_type.toUpperCase())))
+        || (input.connection_mode !== undefined && !['existing', 'bridges'].includes(String(input.connection_mode)))
+        || (input.research_focus !== undefined && !RESEARCH_FOCUSES.includes(String(input.research_focus)))
+        || !Array.isArray(priorities) || priorities.length > 12 || !priorities.every(validTerm)
+        || (input.connection_mode !== undefined && (paths.length > 1 || paths.length === 1 && paths[0].trim() !== input.topic.trim()))
         || ['include_pubmed', 'include_fda', 'include_web', 'streaming'].some(key => input[key] !== undefined && typeof input[key] !== 'boolean')) return;
     const existingNodes: ExistingNode[] = context.flatMap(value => {
         if (!value || typeof value !== 'object' || !validTerm(value.name) || !validTerm(value.node_type)) return [];
         return [{ name: value.name.trim(), node_type: value.node_type.toUpperCase(),
             ...(validTerm(value.id) ? { id: value.id } : {}),
             ...(validTerm(value.canonical_id) ? { canonical_id: value.canonical_id } : {}),
+            ...(value.is_root === true ? { is_root: true } : {}),
             ...(validTerm(value.family) ? { family: value.family } : {}) }];
     });
     const pathologies = [...new Set(paths.length ? paths.map(path => path.trim()) : [input.topic.trim()])];
     return { topic: input.topic.trim(), pathologies,
+        researchFocus: input.research_focus as string | undefined, priorityTerms: [...new Set(priorities.map(term => term.trim()))],
         topicType: typeof input.topic_type === 'string' ? input.topic_type.toUpperCase()
             : typeof input.medication === 'string' && input.medication.trim().toLowerCase() === input.topic.trim().toLowerCase() ? 'DRUG' : 'PATHOLOGY',
         medication: typeof input.medication === 'string' ? input.medication.trim() : undefined,
         includePubmed: input.include_pubmed !== false, includeFda: input.include_fda !== false, includeWeb: input.include_web !== false,
-        maxNodes: Math.max(pathologies.length, Math.min(maxNodes, 150)), maxDepth,
+        maxNodes: input.connection_mode === 'existing' ? 1 : Math.max(pathologies.length, Math.min(maxNodes, 150)), maxDepth,
+        ...(input.connection_mode !== undefined ? { connectionMode: input.connection_mode as 'existing' | 'bridges' } : {}),
         streaming: input.streaming === true, existingNodes };
 }
 
@@ -107,9 +118,16 @@ export const GRAPH_SYSTEM_PROMPT = [
     'Explore les familles pertinentes : anatomie (organes, tissus, cellules), maladies et sous-types, manifestations, traitements et médicaments, gènes et variants, molécules et protéines, complications, examens et biomarqueurs, interactions, mécanismes, recherche et vie quotidienne/expositions.',
     'Chaque nœud indique family parmi semantic_families et node_type selon sa nature. La famille décrit son rôle dans ce graphe, sans changer son genre : un aliment EXPOSURE ou un DRUG impliqué dans une interaction peut avoir family interactions. Un biomarqueur protéique peut relever de examinations tout en restant PROTEIN. Un gène reste GENE, distinct de sa protéine, et relève de genetics, mechanisms ou research, jamais de molecules.',
     'Ne remplis pas une famille sans élément pertinent documenté. Aucun catalogue figé d’une maladie, aucune liste générique de médicaments ou d’effets indésirables.',
+    'Lors de l’exploration initiale (research_focus), couvre en priorité le cœur clinique : manifestations, traitements usuels, causes et examens. Pour les traitements, recherche les principes actifs nommément et leurs indications selon sous-type et population ; une classe générique ne remplace pas ses médicaments documentés. Les pistes rares ne doivent pas évincer les traitements usuels.',
+    'research_focus oriente la page vers la famille demandée en complétant les existing_nodes sans les dupliquer. clinical_core couvre le cœur clinique, treatments les traitements et médicaments, mechanisms les mécanismes, complications les complications, examinations les examens, interactions les interactions, genetics la génétique, causes les causes et sous-types, research la recherche, daily_life les expositions et la vie quotidienne.',
+    'Lors d’une page complémentaire research_focus, recherche en priorité des concepts pertinents absents des existing_nodes, avec leurs relations documentées, plutôt que seulement de nouvelles arêtes entre les mêmes concepts. Le plafond est une capacité de recherche, jamais une obligation d’inventer des concepts pour le remplir. Respecte toujours les restrictions de connection_mode.',
+    'priority_terms contient des concepts à RECHERCHER, jamais des preuves ou un traitement individuel. Vérifie explicitement leurs relations dans les recommandations et publications pertinentes. Ajoute un nœud et une relation seulement s’ils sont étayés ; sinon signale la lacune dans limitations. Ces termes et research_focus ne modifient pas les restrictions de connection_mode.',
     'Distingue le gène de sa protéine, une molécule de sa formulation et un mécanisme de la maladie. Utilise des noms canoniques et des alias explicites, sans inventer d’identifiant ontologique.',
     'Inclue les liens rares, modestes, indirects ou précliniques s’ils sont référencés, en précisant le contexte et les limites. Fréquence, importance clinique et solidité de preuve sont des dimensions différentes.',
     'Un lien indirect doit passer par ses véritables intermédiaires. Construis des arêtes entre concepts périphériques ; ne rattache pas artificiellement chaque nœud au centre.',
+    'Si connection_mode vaut existing, cherche uniquement les relations du concept central avec chacun des existing_nodes fournis. N’ajoute aucun autre concept. Ne crée pas de relation entre deux autres existing_nodes. max_nodes vaut 1 pour le centre retourné, mais ne limite pas le nombre de relations avec les concepts déjà affichés. Cherche les associations, interactions et hypothèses documentées sans forcer un lien avec chaque concept ni présenter une absence de résultat comme une preuve d’absence.',
+    'En mode bridges : ' + clinicalBridgeGuidance,
+    'Si connection_mode vaut bridges, recherche des chemins du concept central vers au moins un autre existing_node. Développe ses propres relations seulement pour trouver de vrais intermédiaires reliant les deux sujets, dans max_depth liens. N’ajoute que les concepts et relations appartenant à ces chemins complets, jamais une branche anatomique isolée. Cherche aussi les mécanismes partagés, interactions, associations et hypothèses sourcées ; garde leurs incertitudes et contradictions, sans transformer un chemin en preuve de causalité entre ses extrémités. Si aucun pont n’est étayé, retourne seulement le centre avec une limite explicite. La recherche web doit combiner le concept ajouté et les concepts cibles, avec leurs synonymes anglais si nécessaire.',
     'Chaque arête orientée exprime une relation précise : HAS_SUBTYPE, AFFECTS, PART_OF, EXPRESSED_IN, ENCODES, CAUSES, MANIFESTATION_OF, TREATS, PREVENTS_RELAPSE, REDUCES, INCREASES_RISK, SIDE_EFFECT, INTERACTS_WITH, INHIBITS, ACTIVATES, DIAGNOSED_BY, MONITORED_BY, MEASURED_BY, BIOMARKER_OF, ASSOCIATED_WITH, STUDIED_FOR, REPORTED_WITH, CONTRAINDICATED_IF, etc.',
     'Ne confonds pas un concept parent et une cause, une association et une causalité, une absence de preuve et une preuve d’absence, une diminution de protéinurie et une amélioration prouvée de survie rénale.',
     'Les existing_nodes sont des concepts déjà affichés, sans preuve implicite. Référence leurs id exacts (ou leur nom exact si aucun id). Ajoute seulement de nouveaux concepts et les relations à enrichir ; ne duplique pas ceux déjà affichés.',
@@ -131,10 +149,18 @@ export const GRAPH_SYSTEM_PROMPT = [
 type EventSink = (event: Record<string, unknown>) => void;
 async function research(input: ResearchInput, services: ResearchServices, send: EventSink) {
     const start = Date.now();
+    const normalizeName = (name: string) => name.normalize('NFD').replace(/\p{M}/gu, '').trim().toLocaleLowerCase('fr');
+    const existingNames = new Set(input.existingNodes.map(node => normalizeName(node.name)));
+    // Already displayed priorities stay in context; do not restrict the next
+    // treatment search to those same medicines again. Presence is not evidence.
+    const priorityTerms = input.researchFocus === 'treatments' && !input.connectionMode
+        ? input.priorityTerms.filter(term => !existingNames.has(normalizeName(term))) : input.priorityTerms;
     send({ type: 'progress', stage: 'sources', message: 'Recherche des sources et des concepts pertinents.', progress: 5 });
     centralNodes(input).forEach((node, index) => send({ type: 'node', node, index, total: input.pathologies.length }));
     const [local, external] = await Promise.all([collectLocal(services, input.topic, input.medication),
-        collectExternalSources(input.topic, input.medication, input.includePubmed, input.includeFda, services.fetcher)]);
+        collectExternalSources(input.topic, input.medication, input.includePubmed, input.includeFda, services.fetcher,
+            input.connectionMode ? input.existingNodes.filter(node => !centralNodes(input).some(center => center.id === node.id)).map(node => node.name) : priorityTerms,
+            input.researchFocus)]);
     const statuses = [local.status, external.pubmed, external.fda];
     send({ type: 'sources', ...sourceProvenance(statuses) });
     send({ type: 'progress', stage: 'synthesis', message: 'Analyse des relations, des populations et des références.', progress: 30 });
@@ -146,6 +172,8 @@ async function research(input: ResearchInput, services: ResearchServices, send: 
             topic: input.topic, research_date: new Date().toISOString().slice(0, 10),
             central_nodes: centralNodes(input).map(node => ({ id: node.id, label: node.label, node_type: node.node_type })),
             pathologies: input.pathologies, medication: input.medication, max_nodes: input.maxNodes, max_depth: input.maxDepth,
+            connection_mode: input.connectionMode,
+            research_focus: input.researchFocus, priority_terms: priorityTerms,
             semantic_families: GRAPH_FAMILIES, existing_nodes: input.existingNodes, local_matches: localMatches(local),
             drug_interactions: local.interactions, source_statuses: statuses, knowledge_scope: 'general',
         }), {
@@ -174,6 +202,8 @@ async function research(input: ResearchInput, services: ResearchServices, send: 
             try {
                 const review = await services.callAI(GRAPH_SYSTEM_PROMPT, JSON.stringify({
                     topic: input.topic, pathologies: input.pathologies, max_nodes: input.maxNodes, max_depth: input.maxDepth,
+                    connection_mode: input.connectionMode,
+                    research_focus: input.researchFocus, priority_terms: priorityTerms,
                     central_nodes: centralNodes(input), existing_nodes: input.existingNodes, semantic_families: GRAPH_FAMILIES,
                     source_statuses: statuses, candidate_graph: JSON.parse(raw), knowledge_scope: 'general',
                 }), {

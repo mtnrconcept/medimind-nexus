@@ -22,6 +22,78 @@ function services(graph: Record<string, unknown>): ResearchServices {
   };
 }
 
+test('initial clinical coverage passes validated priorities to the model without inserting treatments', async () => {
+  const deps = services({ nodes: [node('c0', 'Maladie exemple', 'PATHOLOGY')], edges: [] });
+  const prompts: Record<string, unknown>[] = [];
+  deps.callAI = async (system, prompt) => {
+    assert.match(system, /principes actifs/);
+    prompts.push(JSON.parse(prompt));
+    return { text: JSON.stringify({ nodes: [node('c0', 'Maladie exemple', 'PATHOLOGY')], edges: [] }), model: 'test', provider: 'stub' };
+  };
+  const data = await (await handleResearchRequest(request({ include_web: false, research_focus: 'clinical_core',
+    priority_terms: ['ciclosporine', 'prednisolone'] }), deps)).json();
+  assert.equal(prompts[0].research_focus, 'clinical_core');
+  assert.deepEqual(prompts[0].priority_terms, ['ciclosporine', 'prednisolone']);
+  assert.equal(data.nodes.length, 1);
+  assert.deepEqual(data.edges, []);
+});
+
+test('invalid research focus and unbounded priorities are rejected before a model call', async () => {
+  const deps = services({});
+  deps.callAI = async () => { assert.fail('Invalid coverage request reached provider'); };
+  for (const extra of [{ research_focus: 'invented' }, { priority_terms: 'prednisolone' },
+    { priority_terms: Array.from({ length: 13 }, () => 'concept') }, { priority_terms: [''] }]) {
+    assert.equal((await handleResearchRequest(request(extra), deps)).status, 400);
+  }
+});
+
+test('treatment coverage broadens beyond priority medicines already present in the accumulated graph', async () => {
+  const deps = services({ nodes: [node('root', 'Maladie exemple', 'PATHOLOGY')], edges: [] });
+  let query = '';
+  const prompts: Record<string, unknown>[] = [];
+  deps.fetcher = async url => {
+    query = new URL(url).searchParams.get('term') ?? '';
+    return Response.json({ esearchresult: { count: '0', idlist: [] } });
+  };
+  deps.callAI = async (_system, prompt) => {
+    prompts.push(JSON.parse(prompt));
+    return { text: JSON.stringify({ nodes: [node('root', 'Maladie exemple', 'PATHOLOGY')], edges: [] }), model: 'test', provider: 'stub' };
+  };
+  const existing_nodes = [{ id: 'root', name: 'Maladie exemple', node_type: 'PATHOLOGY' },
+    { id: 'drug1', name: 'Ciclosporine', node_type: 'MEDICATION' }, { id: 'drug2', name: 'prednisolone', node_type: 'MEDICATION' }];
+  await handleResearchRequest(request({ include_pubmed: true, include_web: false, research_focus: 'treatments',
+    priority_terms: ['ciclosporine', 'prednisolone'], existing_nodes }), deps);
+  assert.deepEqual(prompts[0].priority_terms, []);
+  assert.match(query, /therapy OR treatment OR guideline/);
+  assert.doesNotMatch(query, /ciclosporine|prednisolone/i);
+  assert.deepEqual(prompts[0].existing_nodes, existing_nodes);
+  await handleResearchRequest(request({ include_pubmed: true, include_web: false, research_focus: 'treatments',
+    priority_terms: ['ciclosporine', 'prednisolone'], existing_nodes: existing_nodes.slice(0, 2) }), deps);
+  assert.deepEqual(prompts.at(-1)!.priority_terms, ['prednisolone'], 'A missing priority must still be searched');
+  assert.match(query, /prednisolone/i);
+  assert.doesNotMatch(query, /ciclosporine/i);
+});
+
+test('manual connection mode only returns cited focus-to-existing links and never grows a new graph', async () => {
+  const graph = { nodes: [node('manual', 'NPHS1', 'GENE'), node('foreign', 'Autre concept', 'DRUG')],
+    edges: [link('manual', 'root'), link('manual', 'protein', 'ENCODES'), link('foreign', 'root', 'TREATS'), link('root', 'protein')] };
+  const data = await (await handleResearchRequest(request({ topic: 'NPHS1', topic_type: 'GENE', connection_mode: 'existing',
+    existing_nodes: [ { id: 'manual', name: 'NPHS1', node_type: 'GENE' },
+      { id: 'root', name: 'Sujet', node_type: 'PATHOLOGY' }, { id: 'protein', name: 'Néphrine', node_type: 'PROTEIN' } ],
+  }), services(graph))).json();
+  assert.deepEqual(data.nodes.map((n: { id: string }) => n.id), ['manual']);
+  assert.deepEqual(data.edges.map((e: { source_id: string; target_id: string }) => [e.source_id, e.target_id]), [['manual', 'root'], ['manual', 'protein']]);
+  assert.ok(data.edges.every((e: { evidence: { sources: { url: string }[] } }) => e.evidence.sources[0].url === sourceUrl));
+});
+
+test('invalid connection modes and unrelated centres are rejected before paid research', async () => {
+  const deps = services({});
+  deps.callAI = async () => { assert.fail('Invalid request reached provider'); };
+  for (const extra of [ { connection_mode: 'anything' }, { connection_mode: 'existing', pathologies: ['Autre maladie'] } ]) {
+    assert.equal((await handleResearchRequest(request(extra), deps)).status, 400);
+  }
+});
+
 test('a source failure leaves disease centres and inspectable matches, never artificial evidence nodes or clinical edges', async () => {
   const deps = services({});
   deps.readTable = async table => table.table === 'medications'
@@ -345,4 +417,80 @@ test('a rejected edge triggers a bounded Sol review and retains cited graph', as
   assert.deepEqual(calls, ['gpt-6-luna', 'gpt-6.2-sol']);
   assert.equal(data.edges.length, 1);
   assert.equal(data.edges[0].evidence.sources[0].url, sourceUrl);
+});
+
+
+test('bridge mode keeps only complete paths to existing targets, including reverse arrows and hypotheses', async () => {
+  const graph = { nodes: [node('manual', 'Concept ajouté', 'ORGAN'), node('bridge', 'Intermédiaire', 'MECHANISM'),
+    node('spur', 'Anatomie sans pont', 'TISSUE'), node('orphan', 'Autre sujet', 'MOLECULE')], edges: [
+      link('bridge', 'manual'), { ...link('root', 'bridge'), qualifier: 'research', evidence: { status: 'hypothesis', sources: [{ url: sourceUrl }] } },
+      link('manual', 'spur'), link('orphan', 'root'),
+    ] };
+  const data = await (await handleResearchRequest(request({ topic: 'Concept ajouté', topic_type: 'ORGAN', connection_mode: 'bridges',
+    max_nodes: 25, max_depth: 3, existing_nodes: [{ id: 'manual', name: 'Concept ajouté', node_type: 'ORGAN' },
+      { id: 'root', name: 'Sujet initial', node_type: 'PATHOLOGY' }],
+  }), services(graph))).json();
+  assert.deepEqual(data.nodes.map((n: { id: string }) => n.id), ['manual', 'bridge']);
+  assert.deepEqual(data.edges.map((e: { source_id: string; target_id: string }) => [e.source_id, e.target_id]), [['bridge', 'manual'], ['root', 'bridge']]);
+  assert.equal(data.edges[1].qualifier, 'research');
+});
+
+test('bridge mode never manufactures a connection when only an isolated anatomy branch is returned', async () => {
+  const data = await (await handleResearchRequest(request({ topic: 'Concept ajouté', topic_type: 'ORGAN', connection_mode: 'bridges',
+    max_nodes: 25, max_depth: 3, existing_nodes: [{ id: 'manual', name: 'Concept ajouté', node_type: 'ORGAN' },
+      { id: 'root', name: 'Sujet initial', node_type: 'PATHOLOGY' }],
+  }), services({ nodes: [node('manual', 'Concept ajouté', 'ORGAN'), node('spur', 'Tissu', 'TISSUE')], edges: [link('manual', 'spur')] }))).json();
+  assert.deepEqual(data.nodes.map((n: { id: string }) => n.id), ['manual']);
+  assert.deepEqual(data.edges, []);
+  assert.match(data.limitations.join(' '), /aucun chemin/i);
+});
+
+
+test('a bridge cut by the node budget is removed rather than displayed halfway', async () => {
+  const graph = { nodes: [node('manual', 'Concept ajouté', 'ORGAN'), node('a', 'Premier intermédiaire', 'MECHANISM'),
+    node('b', 'Second intermédiaire', 'MOLECULE')], edges: [link('manual', 'a'), link('a', 'b'), link('b', 'root')] };
+  const data = await (await handleResearchRequest(request({ topic: 'Concept ajouté', topic_type: 'ORGAN', connection_mode: 'bridges',
+    max_nodes: 2, max_depth: 3, existing_nodes: [{ id: 'manual', name: 'Concept ajouté', node_type: 'ORGAN' },
+      { id: 'root', name: 'Sujet initial', node_type: 'PATHOLOGY' }],
+  }), services(graph))).json();
+  assert.deepEqual(data.nodes.map((n: { id: string }) => n.id), ['manual']);
+  assert.deepEqual(data.edges, []);
+});
+
+test('connection source retrieval searches the focus with the existing graph context', async () => {
+  const deps = services({ nodes: [node('manual', 'Concept ajouté', 'ORGAN')], edges: [] });
+  let term = '';
+  deps.fetcher = async url => {
+    term = new URL(url).searchParams.get('term') ?? '';
+    return Response.json({ esearchresult: { count: '0', idlist: [] } });
+  };
+  await handleResearchRequest(request({ topic: 'Varicelle', topic_type: 'PATHOLOGY', connection_mode: 'bridges',
+    include_pubmed: true, existing_nodes: [{ id: 'manual', name: 'Varicelle', node_type: 'PATHOLOGY' },
+      { id: 'root', name: 'Syndrome néphrotique', node_type: 'PATHOLOGY', is_root: true }],
+  }), deps);
+  assert.match(term, /varicella.*OR.*chickenpox.*AND.*nephrotic syndrome/);
+});
+
+test('clinical bridges continue past a known treatment and keep parallel routes to the root', async () => {
+  const graph = { nodes: [node('v', 'Varicelle', 'PATHOLOGY'), node('monitor', 'Surveillance synthétique', 'TEST'),
+    node('sign', 'Signe synthétique', 'SIGN'), node('spur', 'Concept isolé', 'SIGN')],
+    edges: [link('v', 'root'), link('drug', 'v'), link('drug', 'monitor'), link('root', 'monitor'),
+      link('v', 'sign'), link('sign', 'root'), link('v', 'spur')] };
+  const data = await (await handleResearchRequest(request({ topic: 'Varicelle', connection_mode: 'bridges',
+    max_depth: 4, existing_nodes: [{ id: 'v', name: 'Varicelle', node_type: 'PATHOLOGY' },
+      { id: 'drug', name: 'Aciclovir', node_type: 'DRUG' }, { id: 'root', name: 'Syndrome néphrotique', node_type: 'PATHOLOGY', is_root: true }],
+  }), services(graph))).json();
+  assert.deepEqual(data.nodes.map((n: { id: string }) => n.id).sort(), ['monitor', 'sign', 'v']);
+  assert.equal(data.edges.length, 6);
+});
+
+test('a contraindication without a clinical condition cannot be established even with a retrieved source', async () => {
+  const edge = { ...link('drug', 'c0', 'CONTRAINDICATED_IF'), qualifier: 'established',
+    evidence: { status: 'supported', study_type: 'guideline', population: 'Population étudiée', sources: [{ url: sourceUrl }] } };
+  const result = await (await handleResearchRequest(request(), services({
+    nodes: [node('drug', 'Médicament synthétique', 'DRUG')], edges: [edge],
+  }))).json();
+  assert.equal(result.edges[0].qualifier, 'unverified');
+  assert.equal(result.edges[0].evidence.status, 'limited');
+  assert.match(result.edges[0].evidence.limitations.join(' '), /condition clinique/);
 });
