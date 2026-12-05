@@ -4,7 +4,7 @@ import { aiFetch, supabase } from '@/integrations/supabase/client';
 import type { RadialRingsData, RingNode } from '@/types/graph';
 import { normalizeKnowledgeGraph } from '@/lib/knowledgeGraph/model';
 import { asResearchGraph, createLocalResearchEvent, readResearchResponse, ResearchPageAccumulator, type ResearchGraphData } from '@/lib/knowledgeGraph/researchStream';
-import { prepareManualNode, manualConnectionRequests, filterConnectionEvent, type ManualNodeInput, type ManualConnectionRequest } from '@/lib/knowledgeGraph/manualNode';
+import { prepareManualNode, manualConnectionRequests, manualBridgeRequests, needsManualBridge, ManualBridgePage, filterConnectionEvent, type ManualNodeInput, type ManualConnectionRequest } from '@/lib/knowledgeGraph/manualNode';
 
 interface Run {
   body: Record<string, unknown>;
@@ -13,6 +13,7 @@ interface Run {
   focusId?: string;
   pages?: ManualConnectionRequest[];
   pageOffset?: number;
+  bridgePages?: ManualConnectionRequest[];
 }
 
 function seedGraph(pathologies: string[]): ResearchGraphData {
@@ -51,7 +52,9 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
     setIsLoading(true); setError(null); setProgressMessage('Recherche des sources et des concepts…');
     const scopeHash = [...request.scope].reduce((hash, char) => Math.imul(hash ^ char.charCodeAt(0), 16777619), 2166136261) >>> 0;
     let accumulator = new ResearchPageAccumulator(request.base, `page-${scopeHash.toString(36)}-${runId}`, request.focusId);
-    const pages = request.pages ?? [request.body];
+    const pages = [...(request.pages ?? [request.body])];
+    let bridgePages = request.bridgePages;
+    let bridgePage: ManualBridgePage | undefined;
     let base = request.base;
     let pageIndex = 0;
     let partialPage = false;
@@ -59,7 +62,7 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
     const isCurrent = () => generation.current === runId && !controller.signal.aborted && mounted.current;
     const onEvent = (event: Record<string, unknown>) => {
       if (!isCurrent()) return;
-      const safeEvent = request.pages ? filterConnectionEvent(event, pages[pageIndex] as ManualConnectionRequest) : event;
+      const safeEvent = bridgePage ? bridgePage.accept(event) : request.pages ? filterConnectionEvent(event, pages[pageIndex] as ManualConnectionRequest) : event;
       accumulator.accept(safeEvent);
       if (event.type === 'progress' && typeof event.message === 'string') setProgressMessage(`${request.pages ? `Recherche des liens · groupe ${(request.pageOffset ?? 0) + pageIndex + 1} : ` : ''}${event.message}`);
       if (event.type === 'node') setProgressMessage('Ajout des concepts et conservation de leurs références…');
@@ -70,8 +73,10 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
       for (pageIndex = 0; pageIndex < pages.length; pageIndex++) {
         if (!isCurrent()) break;
         const body = pages[pageIndex];
-        lastRun.current = { ...request, base, ...(request.pages ? { pages: request.pages.slice(pageIndex), pageOffset: (request.pageOffset ?? 0) + pageIndex } : {}) };
+        lastRun.current = { ...request, base, ...(request.pages ? { bridgePages, pages: pages.slice(pageIndex) as ManualConnectionRequest[], pageOffset: (request.pageOffset ?? 0) + pageIndex } : {}) };
         accumulator = new ResearchPageAccumulator(base, `page-${scopeHash.toString(36)}-${runId}-${pageIndex}`, request.focusId);
+        bridgePage = body.connection_mode === 'bridges' ? new ManualBridgePage(base, body as ManualConnectionRequest, `bridge-${runId}-${pageIndex}`) : undefined;
+        setProgressMessage(bridgePage ? 'Recherche d’intermédiaires reliant le concept au graphe existant…' : 'Recherche de liens directs avec les concepts existants…');
         if (ai.current.llmMode === 'local') {
           const result = await ai.current.invokeAI('deep-research-graph', { ...body, streaming: false, max_nodes: Math.min(Number(body.max_nodes) || 35, 35) });
           if (result.error) throw result.error;
@@ -92,6 +97,10 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
         base = accumulator.snapshot(true);
         partialPage ||= base.research.status === 'partial';
         if (base.research.status === 'unavailable') throw new Error('La recherche des relations est indisponible. Les concepts et les résultats précédents restent conservés.');
+        if (pageIndex === pages.length - 1 && bridgePages && request.focusId) {
+          if (needsManualBridge(base, request.focusId, bridgePages)) pages.push(...bridgePages);
+          bridgePages = undefined;
+        }
       }
       if (isCurrent()) {
         const final = accumulator.snapshot(true);
@@ -141,6 +150,11 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
   const expandNode = useCallback((node: RingNode) => {
     const base = dataRef.current;
     const normalized = normalizeKnowledgeGraph(base);
+    if (normalized.nodes.find(item => item.id === node.id)?.properties.manual_concept === true) {
+      const pages = manualConnectionRequests(base, node.id);
+      if (pages.length) void run({ base, body: pages[0], pages, bridgePages: manualBridgeRequests(pages), focusId: node.id, scope: `manual-expand-${node.id}` });
+      return;
+    }
     const ordered = [...normalized.nodes].sort((a, b) => Number(b.id === node.id) - Number(a.id === node.id));
     void run({ base, focusId: node.id, scope: `expand-${node.id}-${normalized.nodes.length}`,
       body: { topic: node.name, topic_type: node.node_type, max_nodes: 40, max_depth: 3,
@@ -167,7 +181,7 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
     const prepared = prepareManualNode(dataRef.current, input.name, input.nodeType, `manual-${crypto.randomUUID()}`);
     const pages = manualConnectionRequests(prepared.data, prepared.node.id);
     publish(prepared.data);
-    if (pages.length) void run({ body: pages[0], pages, base: prepared.data, focusId: prepared.node.id, scope: `manual-${prepared.node.id}` });
+    if (pages.length) void run({ body: pages[0], pages, bridgePages: manualBridgeRequests(pages), base: prepared.data, focusId: prepared.node.id, scope: `manual-${prepared.node.id}` });
     else { setError(null); setProgressMessage('Concept ajouté. Aucun autre concept à relier dans ce graphe.'); }
     return prepared.node.id;
   }, [publish, run]);

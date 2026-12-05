@@ -131,9 +131,11 @@ export function validMedication(value: unknown): value is string {
 }
 
 export async function collectExternalSources(topic: string, medication: string | undefined,
-    includePubmed: boolean, includeFda: boolean, fetcher: Fetcher = fetch) {
+    includePubmed: boolean, includeFda: boolean, fetcher: Fetcher = fetch, targetNames: string[] = []) {
     const [pubmed, fda] = await Promise.all([
-        includePubmed ? pubmedSource(topic, fetcher) : status("PubMed", "skipped", [], "Désactivé."),
+        includePubmed ? pubmedSource(targetNames.length
+            ? '(' + JSON.stringify(topic) + ') AND (' + [...new Set(targetNames)].slice(0, 8).map(name => JSON.stringify(name)).join(' OR ') + ')'
+            : topic, fetcher) : status("PubMed", "skipped", [], "Désactivé."),
         includeFda && validMedication(medication) ? fdaSource(medication.trim(), fetcher)
             : status("OpenFDA", "skipped", [], includeFda ? "Aucun médicament explicite." : "Désactivé.")
     ]);

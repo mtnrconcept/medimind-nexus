@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { asResearchGraph, ResearchPageAccumulator } from '../src/lib/knowledgeGraph/researchStream.ts';
-import { prepareManualNode, manualConnectionRequests, filterConnectionEvent } from '../src/lib/knowledgeGraph/manualNode.ts';
+import { prepareManualNode, manualConnectionRequests, manualBridgeRequests, needsManualBridge, ManualBridgePage, filterConnectionEvent } from '../src/lib/knowledgeGraph/manualNode.ts';
 
 const base = () => asResearchGraph({ nodes: [{ id: 'root', name: 'Sujet', node_type: 'PATHOLOGY', is_root: true }], edges: [] });
 test('manual concepts remain disconnected until a real result arrives and identities keep kinds separate', () => {
@@ -45,4 +45,63 @@ test('client keeps manual nodes and rejects foreign concepts and unrelated auto-
   assert.equal(result.knowledge_graph.nodes.length, 2);
   assert.equal(result.knowledge_graph.edges.length, 1);
   assert.equal(result.knowledge_graph.edges[0].qualifier, 'unverified');
+});
+
+
+test('second phase freezes original targets and is required only without a focus-to-target link', () => {
+  const added = prepareManualNode(base(), 'Concept ajouté', 'ORGAN', 'manual');
+  const direct = manualConnectionRequests(added.data, 'manual');
+  const bridges = manualBridgeRequests(direct);
+  assert.ok(needsManualBridge(added.data, 'manual', bridges));
+  assert.deepEqual(bridges[0].existing_nodes, direct[0].existing_nodes);
+  assert.equal(bridges[0].max_depth, 3);
+  assert.equal(bridges[0].max_nodes, 25);
+  const linked = asResearchGraph({ ...added.data, knowledge_graph: { ...added.data.knowledge_graph,
+    edges: [{ source: 'root', target: 'manual', relationship: 'ASSOCIATED_WITH' }] } });
+  assert.equal(needsManualBridge(linked, 'manual', bridges), false);
+});
+
+test('bridge stream buffers concepts and publishes only a complete path, preserving uncertain evidence', () => {
+  const added = prepareManualNode(base(), 'Concept ajouté', 'ORGAN', 'manual');
+  const request = manualBridgeRequests(manualConnectionRequests(added.data, 'manual'))[0];
+  const page = new ManualBridgePage(added.data, request, 'buffer');
+  const accumulator = new ResearchPageAccumulator(added.data, 'outer', 'manual');
+  for (const node of [{ id: 'c0', name: 'Concept ajouté', node_type: 'ORGAN', ring: 0 },
+    { id: 'bridge', name: 'Intermédiaire', node_type: 'MECHANISM' }, { id: 'spur', name: 'Anatomie isolée', node_type: 'TISSUE' }]) {
+    accumulator.accept(page.accept({ type: 'node', node }));
+  }
+  assert.equal(accumulator.snapshot().knowledge_graph.nodes.length, 2);
+  accumulator.accept(page.accept({ type: 'edges', edges: [
+    { source_id: 'bridge', target_id: 'c0', edge_type: 'ASSOCIATED_WITH', qualifier: 'research', evidence: { status: 'hypothesis', sources: [{ url: 'https://pubmed.ncbi.nlm.nih.gov/12345678/', verification_status: 'verified' }] } },
+    { source_id: 'root', target_id: 'bridge', edge_type: 'ASSOCIATED_WITH' },
+    { source_id: 'c0', target_id: 'spur', edge_type: 'PART_OF' },
+  ] }));
+  accumulator.accept(page.accept({ type: 'complete', research_status: 'partial' }));
+  const graph = accumulator.snapshot(true).knowledge_graph;
+  assert.equal(graph.nodes.length, 3);
+  assert.ok(!graph.nodes.some(node => node.name === 'Anatomie isolée'));
+  assert.equal(graph.edges.length, 2);
+  assert.equal(graph.edges[0].qualifier, 'research');
+  assert.equal(graph.root_ids.includes('manual'), false);
+});
+
+test('an interrupted or disconnected bridge page never publishes an isolated branch', () => {
+  const added = prepareManualNode(base(), 'Concept ajouté', 'ORGAN', 'manual');
+  const page = new ManualBridgePage(added.data, manualBridgeRequests(manualConnectionRequests(added.data, 'manual'))[0], 'buffer');
+  const result = page.accept({ nodes: [{ id: 'spur', name: 'Tissu', node_type: 'TISSUE' }],
+    edges: [{ source_id: 'manual', target_id: 'spur', edge_type: 'PART_OF' }], research_status: 'partial' });
+  assert.deepEqual(result.nodes, []);
+  assert.deepEqual(result.edges, []);
+  assert.match(JSON.stringify(result), /aucun chemin/i);
+});
+
+
+test('re-exploring an old isolated manual branch targets the original graph instead of its own anatomy', () => {
+  const added = prepareManualNode(base(), 'Concept ajouté', 'ORGAN', 'manual');
+  const old = asResearchGraph({ ...added.data, knowledge_graph: { ...added.data.knowledge_graph,
+    nodes: [...added.data.knowledge_graph.nodes, { id: 'anatomy', name: 'Tissu isolé', node_type: 'TISSUE' }],
+    edges: [{ source: 'manual', target: 'anatomy', relationship: 'PART_OF' }] } });
+  const requests = manualConnectionRequests(old, 'manual');
+  assert.deepEqual(requests[0].existing_nodes.map(node => node.id), ['manual', 'root']);
+  assert.ok(needsManualBridge(old, 'manual', requests));
 });

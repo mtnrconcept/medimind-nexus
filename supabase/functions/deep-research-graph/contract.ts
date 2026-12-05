@@ -1,3 +1,4 @@
+import { selectBridgePaths } from '../_shared/graph-bridge-paths.ts';
 import type { SourceRecord, SourceStatus } from './sources.ts';
 import { MEDICAL_WEB_DOMAINS } from '../cross-data-analyzer/agent-contract.ts';
 
@@ -87,7 +88,7 @@ export interface ExistingNode {
 }
 export interface GraphInput {
     topic: string; topicType: string; pathologies: string[]; existingNodes: ExistingNode[]; maxNodes: number; maxDepth: number;
-    connectionMode?: 'existing';
+    connectionMode?: 'existing' | 'bridges';
 }
 export interface GraphNode {
     id: string; node_type: string; label: string; description: string; weight: number; source: string;
@@ -349,13 +350,30 @@ export function normalizeGraph(raw: unknown, input: GraphInput, statuses: Source
         if (depth >= input.maxDepth) continue;
         for (const next of adjacency.get(id) ?? []) if (!distances.has(next)) { distances.set(next, depth + 1); queue.push(next); }
     }
+    let bridgeTruncated = false;
+    if (input.connectionMode === 'bridges') {
+        const paths = selectBridgePaths(edges.map(edge => ({ source: edge.source_id, target: edge.target_id })),
+            centers[0].id, new Set([...anchors].filter(id => id !== centers[0].id)), input.maxDepth);
+        bridgeTruncated = paths.truncated;
+        for (const node of nodes) if (!paths.nodeIds.has(node.id)) distances.delete(node.id);
+        for (let index = edges.length - 1; index >= 0; index--) if (!paths.edgeIndices.has(index)) edges.splice(index, 1);
+    }
     const reached = nodes.filter(node => distances.has(node.id));
     const selected = reached.sort((a, b) => distances.get(a.id)! - distances.get(b.id)!).slice(0, input.maxNodes)
         .map(node => ({ ...node, depth: distances.get(node.id)! }));
     const endpoints = new Set([...selected.map(node => node.id), ...anchors]);
-    const selectedEdges = edges.filter(edge => endpoints.has(edge.source_id) && endpoints.has(edge.target_id));
-    const truncated = selected.length < nodes.length || value.nodes.length > 600 || value.edges.length > 2400;
+    let selectedEdges = edges.filter(edge => endpoints.has(edge.source_id) && endpoints.has(edge.target_id));
+    // A node budget must not leave half a bridge visible.
+    if (input.connectionMode === 'bridges') {
+        const paths = selectBridgePaths(selectedEdges.map(edge => ({ source: edge.source_id, target: edge.target_id })),
+            centers[0].id, new Set([...anchors].filter(id => id !== centers[0].id)), input.maxDepth);
+        selectedEdges = selectedEdges.filter((_, index) => paths.edgeIndices.has(index));
+        for (let index = selected.length - 1; index >= 0; index--) if (!paths.nodeIds.has(selected[index].id)) selected.splice(index, 1);
+        bridgeTruncated ||= paths.truncated;
+    }
+    const truncated = bridgeTruncated || selected.length < nodes.length || value.nodes.length > 600 || value.edges.length > 2400;
     const limitations = strings(value.limitations, 12, 500);
+    if (input.connectionMode === 'bridges' && !selectedEdges.length) limitations.push('Aucun chemin vers les concepts existants trouvé dans cette recherche bornée. Cela ne prouve pas une absence de relation.');
     if (rejectedNodes || rejectedEdges) limitations.push('Des éléments invalides, des références utilisées comme nœuds ou des liens sans extrémités valides ont été écartés.');
     if (truncated) limitations.push('Exploration bornée : certains concepts sont hors de cette page, sans chemin explicite ou au-delà de la profondeur demandée.');
     return { nodes: selected, edges: selectedEdges, research_summary: text(value.research_summary, 6000), limitations,

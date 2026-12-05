@@ -52,6 +52,7 @@ const externalRequests = [];
 const browserErrors = [];
 const passedChecks = [];
 const manualRequests = [];
+const bridgeRequests = [];
 const recordPass = description => { passedChecks.push(description); console.log(`PASS: ${description}`); };
 const executablePath = process.env.GRAPH_BROWSER_EXECUTABLE
   || (existsSync(chromium.executablePath()) ? chromium.executablePath()
@@ -71,6 +72,19 @@ async function openHarness(query = '', viewport = { width: 1440, height: 1000 })
       const envelope = route.request().postDataJSON();
       const message = envelope.messages.find(message => message.role === 'user').content;
       const request = JSON.parse(message.slice(message.indexOf('{'), message.lastIndexOf('}') + 1));
+      if (query.includes('bridges=1')) {
+        bridgeRequests.push(request);
+        const focus = request.existing_nodes[0], target = request.existing_nodes[1];
+        const bridge = request.connection_mode === 'bridges';
+        return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify({
+          nodes: [{ id: focus.id, label: focus.name, node_type: focus.node_type },
+            ...(bridge ? [{ id: 'bridge', label: 'Mécanisme intermédiaire synthétique', node_type: 'MECHANISM' },
+              { id: 'spur', label: 'Anatomie isolée synthétique', node_type: 'TISSUE' }] : [])],
+          edges: bridge ? [{ source_id: 'bridge', target_id: focus.id, edge_type: 'ASSOCIATED_WITH' },
+            { source_id: target.id, target_id: 'bridge', edge_type: 'ASSOCIATED_WITH' },
+            { source_id: focus.id, target_id: 'spur', edge_type: 'PART_OF' }] : [],
+        }) } }] }, headers: { 'Access-Control-Allow-Origin': '*' } });
+      }
       manualRequests.push(request);
       if (manualRequests.length === 2) return route.fulfill({ status: 503, body: 'Synthetic one-off failure', headers: { 'Access-Control-Allow-Origin': '*' } });
       const focus = request.existing_nodes[0], target = request.existing_nodes[1];
@@ -343,6 +357,25 @@ try {
   await snapshot(manual, 'knowledge-graph-manual-node');
   await manual.close();
   recordPass('manual node links to existing targets in bounded batches, survives failure and resumes without repeating successful batches');
+  const bridgeSession = await openHarness('?session=manual&bridges=1&webgl=off');
+  await waitForMode(bridgeSession, '2d');
+  const beforeBridge = (await bridgeSession.evaluate(() => window.__knowledgeGraphHarness.manualGraph)).knowledge_graph;
+  await bridgeSession.getByRole('button', { name: 'Ajouter un nœud', exact: true }).click();
+  await bridgeSession.getByLabel('Nom du concept', { exact: true }).fill('Organe synthétique');
+  await bridgeSession.getByLabel('Type de concept', { exact: true }).selectOption('ORGAN');
+  await bridgeSession.getByRole('button', { name: 'Ajouter et rechercher les liens', exact: true }).click();
+  await bridgeSession.waitForFunction(() => document.querySelector('button[aria-label="Ajouter un nœud"]')?.disabled === false &&
+    window.__knowledgeGraphHarness.manualGraph?.knowledge_graph.nodes.some(node => node.name === 'Mécanisme intermédiaire synthétique'));
+  assert.deepEqual(bridgeRequests.map(request => request.connection_mode), ['existing', 'bridges']);
+  assert.deepEqual(bridgeRequests[0].existing_nodes, bridgeRequests[1].existing_nodes);
+  const bridgeGraph = (await bridgeSession.evaluate(() => window.__knowledgeGraphHarness.manualGraph)).knowledge_graph;
+  assert.equal(bridgeGraph.nodes.length, beforeBridge.nodes.length + 2);
+  assert.equal(bridgeGraph.edges.length, beforeBridge.edges.length + 2);
+  assert.ok(!bridgeGraph.nodes.some(node => node.name === 'Anatomie isolée synthétique'));
+  assert.ok(bridgeGraph.edges.slice(beforeBridge.edges.length).every(edge => edge.qualifier === 'unverified'));
+  await bridgeSession.close();
+  recordPass('an empty direct search automatically seeks a complete bridge, excluding isolated anatomy and preserving uncertainty');
+
   const manualMobile = await openHarness('?session=manual&webgl=off', { width: 390, height: 844 });
   await waitForMode(manualMobile, '2d');
   await manualMobile.getByRole('button', { name: 'Ajouter un nœud', exact: true }).click();

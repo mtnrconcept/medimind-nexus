@@ -366,3 +366,55 @@ test('a rejected edge triggers a bounded Sol review and retains cited graph', as
   assert.equal(data.edges.length, 1);
   assert.equal(data.edges[0].evidence.sources[0].url, sourceUrl);
 });
+
+
+test('bridge mode keeps only complete paths to existing targets, including reverse arrows and hypotheses', async () => {
+  const graph = { nodes: [node('manual', 'Concept ajouté', 'ORGAN'), node('bridge', 'Intermédiaire', 'MECHANISM'),
+    node('spur', 'Anatomie sans pont', 'TISSUE'), node('orphan', 'Autre sujet', 'MOLECULE')], edges: [
+      link('bridge', 'manual'), { ...link('root', 'bridge'), qualifier: 'research', evidence: { status: 'hypothesis', sources: [{ url: sourceUrl }] } },
+      link('manual', 'spur'), link('orphan', 'root'),
+    ] };
+  const data = await (await handleResearchRequest(request({ topic: 'Concept ajouté', topic_type: 'ORGAN', connection_mode: 'bridges',
+    max_nodes: 25, max_depth: 3, existing_nodes: [{ id: 'manual', name: 'Concept ajouté', node_type: 'ORGAN' },
+      { id: 'root', name: 'Sujet initial', node_type: 'PATHOLOGY' }],
+  }), services(graph))).json();
+  assert.deepEqual(data.nodes.map((n: { id: string }) => n.id), ['manual', 'bridge']);
+  assert.deepEqual(data.edges.map((e: { source_id: string; target_id: string }) => [e.source_id, e.target_id]), [['bridge', 'manual'], ['root', 'bridge']]);
+  assert.equal(data.edges[1].qualifier, 'research');
+});
+
+test('bridge mode never manufactures a connection when only an isolated anatomy branch is returned', async () => {
+  const data = await (await handleResearchRequest(request({ topic: 'Concept ajouté', topic_type: 'ORGAN', connection_mode: 'bridges',
+    max_nodes: 25, max_depth: 3, existing_nodes: [{ id: 'manual', name: 'Concept ajouté', node_type: 'ORGAN' },
+      { id: 'root', name: 'Sujet initial', node_type: 'PATHOLOGY' }],
+  }), services({ nodes: [node('manual', 'Concept ajouté', 'ORGAN'), node('spur', 'Tissu', 'TISSUE')], edges: [link('manual', 'spur')] }))).json();
+  assert.deepEqual(data.nodes.map((n: { id: string }) => n.id), ['manual']);
+  assert.deepEqual(data.edges, []);
+  assert.match(data.limitations.join(' '), /aucun chemin/i);
+});
+
+
+test('a bridge cut by the node budget is removed rather than displayed halfway', async () => {
+  const graph = { nodes: [node('manual', 'Concept ajouté', 'ORGAN'), node('a', 'Premier intermédiaire', 'MECHANISM'),
+    node('b', 'Second intermédiaire', 'MOLECULE')], edges: [link('manual', 'a'), link('a', 'b'), link('b', 'root')] };
+  const data = await (await handleResearchRequest(request({ topic: 'Concept ajouté', topic_type: 'ORGAN', connection_mode: 'bridges',
+    max_nodes: 2, max_depth: 3, existing_nodes: [{ id: 'manual', name: 'Concept ajouté', node_type: 'ORGAN' },
+      { id: 'root', name: 'Sujet initial', node_type: 'PATHOLOGY' }],
+  }), services(graph))).json();
+  assert.deepEqual(data.nodes.map((n: { id: string }) => n.id), ['manual']);
+  assert.deepEqual(data.edges, []);
+});
+
+test('connection source retrieval searches the focus with the existing graph context', async () => {
+  const deps = services({ nodes: [node('manual', 'Concept ajouté', 'ORGAN')], edges: [] });
+  let term = '';
+  deps.fetcher = async url => {
+    term = new URL(url).searchParams.get('term') ?? '';
+    return Response.json({ esearchresult: { count: '0', idlist: [] } });
+  };
+  await handleResearchRequest(request({ topic: 'Concept ajouté', topic_type: 'ORGAN', connection_mode: 'bridges',
+    include_pubmed: true, existing_nodes: [{ id: 'manual', name: 'Concept ajouté', node_type: 'ORGAN' },
+      { id: 'root', name: 'Sujet initial', node_type: 'PATHOLOGY' }],
+  }), deps);
+  assert.match(term, /Concept ajouté.*AND.*Sujet initial/);
+});
