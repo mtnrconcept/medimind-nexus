@@ -51,6 +51,7 @@ if (!ready) {
 const externalRequests = [];
 const browserErrors = [];
 const passedChecks = [];
+const manualRequests = [];
 const recordPass = description => { passedChecks.push(description); console.log(`PASS: ${description}`); };
 const executablePath = process.env.GRAPH_BROWSER_EXECUTABLE
   || (existsSync(chromium.executablePath()) ? chromium.executablePath()
@@ -66,6 +67,18 @@ async function openHarness(query = '', viewport = { width: 1440, height: 1000 })
   await nextPage.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.origin === origin) return route.continue();
+    if (query.includes('session=manual') && url.href === 'http://localhost:1234/v1/chat/completions') {
+      const envelope = route.request().postDataJSON();
+      const message = envelope.messages.find(message => message.role === 'user').content;
+      const request = JSON.parse(message.slice(message.indexOf('{'), message.lastIndexOf('}') + 1));
+      manualRequests.push(request);
+      if (manualRequests.length === 2) return route.fulfill({ status: 503, body: 'Synthetic one-off failure', headers: { 'Access-Control-Allow-Origin': '*' } });
+      const focus = request.existing_nodes[0], target = request.existing_nodes[1];
+      return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify({
+        nodes: [{ id: focus.id, label: focus.name, node_type: focus.node_type }, { id: 'foreign', label: 'Concept étranger', node_type: 'DRUG' }],
+        edges: [{ source_id: focus.id, target_id: target.id, edge_type: 'ASSOCIATED_WITH' }, { source_id: 'foreign', target_id: target.id, edge_type: 'TREATS' }],
+      }) } }] }, headers: { 'Access-Control-Allow-Origin': '*' } });
+    }
     // Every non-local request is denied, including all patient APIs and AI calls.
     externalRequests.push(`${route.request().method()} ${url.origin}${url.pathname}`);
     return route.abort('blockedbyclient');
@@ -130,6 +143,37 @@ try {
   await snapshot(page, 'knowledge-graph-desktop-2d');
   recordPass('isolated synthetic graph mounts without a patient session or AI request');
 
+  const levelsPage = await openHarness('?webgl=off&default-levels=1');
+  await waitForMode(levelsPage, '2d');
+  assert.equal(await levelsPage.getByRole('checkbox', { name: 'Niveau 1 : Cœur du sujet' }).isChecked(), true);
+  assert.equal(await levelsPage.getByRole('checkbox', { name: 'Niveau 2 : Liens cliniques directs' }).isChecked(), true);
+  assert.equal(await levelsPage.getByRole('checkbox', { name: 'Niveau 3 : Mécanismes et contexte' }).isChecked(), false);
+  assert.ok((await visibleCounts(levelsPage)).nodes < 50);
+  await levelsPage.getByRole('button', { name: 'Réinitialiser les filtres' }).click();
+  assert.equal((await visibleCounts(levelsPage)).nodes, 50);
+  await levelsPage.close();
+  recordPass('five semantic levels initially show the first two and filters reveal other nodes');
+
+  const draggable = page.getByRole('button', { name: 'Sélectionner Podocyte', exact: true });
+  const beforeDrag = await draggable.getAttribute('transform');
+  const pathsBefore = await page.locator('.kg-svg-edge-hit').evaluateAll(paths => paths.map(path => path.getAttribute('d')));
+  const nodeBox = await draggable.locator('circle').last().boundingBox();
+  await page.mouse.move(nodeBox.x + nodeBox.width / 2, nodeBox.y + nodeBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(nodeBox.x + nodeBox.width / 2 + 80, nodeBox.y + nodeBox.height / 2 + 40, { steps: 5 });
+  await page.mouse.up();
+  assert.notEqual(await draggable.getAttribute('transform'), beforeDrag);
+  const pathsAfter = await page.locator('.kg-svg-edge-hit').evaluateAll(paths => paths.map(path => path.getAttribute('d')));
+  assert.ok(pathsAfter.some((path, index) => path !== pathsBefore[index]), 'Connected lines must follow the moved node');
+  assert.deepEqual(await visibleCounts(page), { nodes: 50, edges: 51 });
+  await page.getByRole('button', { name: 'Sauvegarder le graphe', exact: true }).click();
+  assert.ok((await page.evaluate(() => window.__knowledgeGraphHarness.savedView)).positions.podocyte);
+  const movedTransform = await draggable.getAttribute('transform');
+  await page.getByRole('button', { name: 'Charger un graphe', exact: true }).click();
+  await page.waitForFunction(expected => document.querySelector('[aria-label="Sélectionner Podocyte"]')?.getAttribute('transform') === expected, movedTransform);
+  await page.evaluate(() => { window.__knowledgeGraphHarness.actions = []; });
+  recordPass('dragging a 2D node moves its relations and saves its manual position');
+
   // The same fixture verifies capability absence rather than hiding a WebGL crash.
   assert.equal(await page.locator('canvas').count(), 0, 'WebGL-disabled mode must render an accessible fallback.');
   assert.ok(await page.locator('svg').count() > 0, 'The fallback must include the graph, not only an error message.');
@@ -178,10 +222,10 @@ try {
   assert.deepEqual(await visibleCounts(page), { nodes: 50, edges: 51 });
   recordPass('family and evidence filters operate independently and reset without data loss');
 
-  const treatmentFamily = page.getByRole('button', { name: 'Explorer la famille Traitements', exact: true });
+  const treatmentFamily = page.getByRole('checkbox', { name: 'Famille : Traitements', exact: true });
   await treatmentFamily.focus();
   await treatmentFamily.press('Space');
-  assert.equal((await visibleCounts(page)).nodes, 7, 'Keyboard family selection keeps its six concepts and the center.');
+  assert.equal((await visibleCounts(page)).nodes, 44, 'Keyboard family filtering hides its six concepts.');
   await page.getByRole('button', { name: 'Réinitialiser les filtres', exact: true }).click();
   recordPass('semantic family groups can be selected using the keyboard');
 
@@ -276,6 +320,39 @@ try {
   recordPass('an explicit gene root takes precedence over a legacy ring-zero pathology');
   await geneRoot.close();
 
+  const manual = await openHarness('?session=manual&dataset=dense&webgl=off');
+  await waitForMode(manual, '2d');
+  await manual.getByRole('button', { name: 'Ajouter un nœud', exact: true }).click();
+  await manual.getByLabel('Nom du concept', { exact: true }).fill('Gène ajouté pour la recherche');
+  await manual.getByLabel('Type de concept', { exact: true }).selectOption('GENE');
+  await manual.getByRole('button', { name: 'Ajouter et rechercher les liens', exact: true }).click();
+  await manual.getByRole('alert').waitFor();
+  assert.equal(manualRequests.length, 2);
+  assert.equal((await manual.evaluate(() => window.__knowledgeGraphHarness.manualGraph)).knowledge_graph.nodes.length, 231);
+  await manual.getByRole('button', { name: 'Réessayer', exact: true }).click();
+  await manual.waitForFunction(() => document.querySelector('button[aria-label="Ajouter un nœud"]')?.disabled === false && !document.querySelector('[role="alert"]'));
+  assert.equal(manualRequests.length, 4);
+  assert.deepEqual(manualRequests[1].existing_nodes, manualRequests[2].existing_nodes, 'Retry must resume the failed batch');
+  assert.notDeepEqual(manualRequests[0].existing_nodes, manualRequests[2].existing_nodes, 'Successful paid batches must not repeat');
+  const manualGraph = (await manual.evaluate(() => window.__knowledgeGraphHarness.manualGraph)).knowledge_graph;
+  const addedNodes = manualGraph.nodes.filter(node => node.properties.manual_concept === true);
+  assert.equal(addedNodes.length, 1);
+  assert.equal(manualGraph.nodes.length, 231, 'No foreign generated nodes may enter the graph');
+  assert.equal(manualGraph.edges.filter(edge => edge.source === addedNodes[0].id || edge.target === addedNodes[0].id).length, 3);
+  assert.ok(manualGraph.edges.filter(edge => edge.source === addedNodes[0].id || edge.target === addedNodes[0].id).every(edge => edge.qualifier === 'unverified'));
+  await snapshot(manual, 'knowledge-graph-manual-node');
+  await manual.close();
+  recordPass('manual node links to existing targets in bounded batches, survives failure and resumes without repeating successful batches');
+  const manualMobile = await openHarness('?session=manual&webgl=off', { width: 390, height: 844 });
+  await waitForMode(manualMobile, '2d');
+  await manualMobile.getByRole('button', { name: 'Ajouter un nœud', exact: true }).click();
+  await manualMobile.getByLabel('Nom du concept', { exact: true }).fill('Concept mobile');
+  assert.ok(await manualMobile.getByRole('button', { name: 'Ajouter et rechercher les liens', exact: true }).isVisible());
+  await assertNoOverflow(manualMobile);
+  await snapshot(manualMobile, 'knowledge-graph-manual-node-mobile');
+  await manualMobile.close();
+  recordPass('manual node form remains usable on a 390px mobile viewport');
+
   const three = await openHarness();
   await waitForMode(three, '3d');
   await three.locator('canvas').waitFor();
@@ -287,6 +364,14 @@ try {
   await snapshot(three, 'knowledge-graph-desktop-3d');
   await centralLabel.click();
   assert.match(await three.locator('.kg-node-family').innerText(), /PATHOLOGY/);
+  const labelBounds = await centralLabel.boundingBox();
+  await three.mouse.move(labelBounds.x + labelBounds.width / 2, labelBounds.y + labelBounds.height / 2);
+  await three.mouse.down();
+  await three.mouse.move(labelBounds.x + labelBounds.width / 2 + 70, labelBounds.y + labelBounds.height / 2 + 25, { steps: 6 });
+  await three.mouse.up();
+  await three.getByRole('button', { name: 'Sauvegarder le graphe', exact: true }).click();
+  const positions3d = (await three.evaluate(() => window.__knowledgeGraphHarness.savedView)).positions;
+  assert.ok(Object.keys(positions3d).length > 0, 'Dragging a 3D label saves a new position');
   await three.getByRole('button', { name: 'Passer en vue 2D', exact: true }).click();
   await waitForMode(three, '2d');
   assert.deepEqual(await visibleCounts(three), { nodes: 50, edges: 51 });

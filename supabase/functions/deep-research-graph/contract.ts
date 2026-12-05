@@ -87,6 +87,7 @@ export interface ExistingNode {
 }
 export interface GraphInput {
     topic: string; topicType: string; pathologies: string[]; existingNodes: ExistingNode[]; maxNodes: number; maxDepth: number;
+    connectionMode?: 'existing';
 }
 export interface GraphNode {
     id: string; node_type: string; label: string; description: string; weight: number; source: string;
@@ -284,6 +285,7 @@ export function normalizeGraph(raw: unknown, input: GraphInput, statuses: Source
         if (ids.has(item.id)) { mergeParents(nodesById.get(item.id)); continue; }
         const duplicate = identities.get(key);
         if (duplicate) { references.set(item.id, duplicate); mergeParents(nodesById.get(duplicate)); continue; }
+        if (input.connectionMode === 'existing') { rejectedNodes++; continue; }
         if (references.has(item.id)) { rejectedNodes++; continue; }
         const label = item.label.trim();
         ids.add(item.id); identities.set(key, item.id); references.set(item.id, item.id); nameReference(label, item.id);
@@ -311,6 +313,7 @@ export function normalizeGraph(raw: unknown, input: GraphInput, statuses: Source
         const relation = text(item.edge_type, 80).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
         const rationale = text(item.rationale) || 'Relation non documentée.';
         if (!source || !target || source === target || !/^[A-Z][A-Z0-9_]{1,79}$/.test(relation)) { rejectedEdges++; continue; }
+        if (input.connectionMode === 'existing' && !centers.some(node => node.id === source || node.id === target)) { rejectedEdges++; continue; }
         const context = text(item.context, 700);
         const evidence = edgeEvidence(item, registry, relation);
         const polarity: GraphEdge['polarity'] = ['supports', 'contradicts', 'mixed', 'unknown'].includes(String(item.polarity))

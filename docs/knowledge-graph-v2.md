@@ -2,7 +2,11 @@
 
 ## Comportement
 
-Le radial utilise désormais une scène Three.js organisée en constellations sémantiques. La vue de secours SVG conserve le même graphe, les mêmes filtres et les mêmes détails. L’interface est dynamique : aucun catalogue néphrotique ni relation médicale de démonstration n’est embarqué dans les composants de production.
+Le radial utilise une scène Three.js en cinq niveaux autour du centre. La vue de secours SVG conserve le même graphe, les mêmes filtres et les mêmes détails. L’interface est dynamique : aucun catalogue néphrotique ni relation médicale de démonstration n’est embarqué dans les composants de production.
+
+Les niveaux 1 et 2 sont visibles à l’ouverture ; les niveaux 3 à 5 et les concepts sans chemin connu peuvent être activés dans les filtres. Le classement est une heuristique de navigation calculée sur les relations présentes : les manifestations et mesures directement identifiées par un prédicat approprié sont classées au niveau 1, les liens cliniques directs au niveau 2, les concepts anatomiques, génétiques, moléculaires et mécanistiques directs ainsi que les chemins de deux liens au niveau 3, les chemins de trois liens au niveau 4 et les chemins plus longs au niveau 5. Les concepts classés dans la famille recherche reliés directement sont placés au niveau 5. Les nœuds isolés ne sont attribués à aucun niveau. Le plus court chemin connu détermine la distance ; des chemins supplémentaires restent visibles. Le classement ne constitue ni une validation clinique ni une mesure de la qualité des preuves.
+
+Maintenir un nœud puis le faire glisser modifie uniquement sa position visuelle en 2D ou 3D ; les relations suivent leurs extrémités. La position et les niveaux affichés sont inclus dans l’état de vue sauvegardé, sans modifier les données ou les preuves. Un changement explicite de centre réinitialise les positions manuelles pour recalculer les cercles. Les anciennes vues sans ces champs restent lisibles.
 
 Les étiquettes principales évitent les recouvrements dans la vue d’ensemble ; la vue 3D ajuste leur visibilité au cadrage. Un nœud reste toujours consultable par sélection et par recherche, même lorsque son étiquette est masquée.
 
@@ -49,9 +53,21 @@ Le flux émet les centres, les phases `progress`, les états `sources`, les nœu
 
 Une page est bornée à 150 nœuds retournés, centres inclus, et une profondeur maximale de 4 liens depuis ses centres ou les concepts existants servant d’ancrage. Le graphe accumule les pages lors des explorations successives ; cette borne ne limite donc pas sa taille totale ni sa distance cumulée au premier centre. Les états `truncated` et `exhaustive: false` évitent de présenter une page finie comme une liste exhaustive de toute la littérature. Les concepts partagés conservent `parent_pathologies` ; cette appartenance ne crée pas de lien scientifique.
 
+Le lancement demande jusqu’à 60 nœuds et trois liens de profondeur ; une expansion de nœud en demande jusqu’à 40 et l’analyse approfondie jusqu’à 80, à quatre liens. Ces plafonds ne garantissent pas un nombre de résultats : seuls les concepts et relations renvoyés et validés sont affichés. Le mode local conserve sa limite de 35 nœuds par recherche et ne vérifie pas les références externes. Les recherches complémentaires consomment des ressources et peuvent être répétées ; elles ne garantissent pas l’exhaustivité.
+
 Le mode Cloud utilise le transport durable existant (`ai-tool-jobs`). Détacher l’observation à la fermeture du composant n’annule pas une tâche serveur acceptée. La reprise conserve les résultats partiels et utilise de nouveaux espaces d’identifiants pour les nouvelles tentatives. Les références du mode local restent non vérifiées, puisque ce modèle ne consulte pas les sources publiques.
 
 ## Sauvegardes et compatibilité
+
+### Concepts ajoutés manuellement
+
+Le bouton « Ajouter un nœud » accepte un nom de 1 à 200 caractères et un type explicite. Un concept existant du même genre est réutilisé par son nom ou un alias non ambigu ; un gène et sa protéine restent distincts. L’ajout crée un concept isolé, avec `properties.manual_concept`, sans diagnostic ni relation implicite. Le formulaire ouvre les filtres pour rendre ce concept visible, y compris sans chemin vers le centre.
+
+La recherche automatique fige les autres nœuds, y compris ceux masqués, en groupes successifs de 100. Le graphe est limité à 1 000 cibles pour cette action ; aucune recherche récursive n’est lancée. Le mode serveur `connection_mode: existing` accepte uniquement les relations entre le concept demandé et ces cibles, sans nouveau concept ni relation entre deux autres cibles. Le modèle local reste non vérifié ; un filtre côté client impose également les extrémités attendues. Un nom n’est jamais une preuve et aucun lien n’est créé pour attacher artificiellement un concept.
+
+Une erreur conserve le concept et les groupes déjà reçus. « Réessayer » reprend au groupe interrompu dans la session courante. Les concepts et relations reçus sont inclus dans la sauvegarde habituelle du graphe ; la file des recherches encore à exécuter reste en mémoire et n’est pas une tâche globale persistante. Une recherche sans résultat ne prouve pas l’absence de relation.
+
+Cette extension nécessite la publication de `deep-research-graph` (contrat et handler), puis du frontend. Aucune migration. Les tests couvrent les concepts isolés, les identités, les cibles figées, les relations étrangères et une session navigateur avec une erreur simulée suivie d’une reprise. Les essais utilisent des données synthétiques et n’évaluent pas une génération IA réelle.
 
 Les sauvegardes utilisent toujours `saved_graphs.graph_data` et `view_state`. Les filtres, le centre, le mode de rendu et les métadonnées de recherche sont enregistrés. Les anciennes structures `knowledge_graph`, `nodes/edges` et les noms de champs d’arêtes API/DB sont pris en charge. Les coordonnées manuelles des anciennes dispositions ne remplacent pas la nouvelle disposition sémantique.
 
