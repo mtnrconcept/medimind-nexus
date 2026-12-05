@@ -1,3 +1,4 @@
+import { clinicalDangerLabel } from './crossDataDisplay';
 import { relationPresentation, type RelationMetadata } from '../../../supabase/functions/cross-data-analyzer/relation-contract';
 import { frenchMedicalLabel } from '../../../supabase/functions/_shared/medical-terminology';
 import { useMemo, useState } from 'react';
@@ -274,6 +275,9 @@ export function RelationshipMatrix({
                                             {allElements.map((colElement) => {
                                                 const cellKey = directionKey(rowElement, colElement);
                                                 const links = linksByDirection.get(cellKey) || [];
+                                                const dangerIndex = links.findIndex(link => clinicalDangerLabel(link)?.startsWith('Danger critique'));
+                                                const firstDanger = dangerIndex >= 0 ? dangerIndex : links.findIndex(link => clinicalDangerLabel(link));
+                                                const danger = firstDanger >= 0 ? clinicalDangerLabel(links[firstDanger]) : null;
                                                 const caution = links.some(link => relationPresentation(link).tone === 'caution');
                                                 const isDiagonal = rowElement.id === colElement.id;
                                                 const pairHash = buildPairHash(rowElement.name, rowElement.type, colElement.name, colElement.type);
@@ -293,16 +297,16 @@ export function RelationshipMatrix({
                                                             <Tooltip>
                                                                 <TooltipTrigger asChild>
                                                                     <button type="button"
-                                                                        className={`rounded-md border px-2 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${caution
+                                                                        className={`rounded-md border px-2 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${danger ? 'border-destructive bg-destructive text-destructive-foreground font-bold' : caution
                                                                             ? 'border-amber-600/50 bg-amber-500/10 text-amber-900 dark:text-amber-200'
                                                                             : 'border-slate-500/40 bg-muted text-foreground'}`}
-                                                                        aria-label={`${links.length} relation${links.length > 1 ? 's' : ''} de ${rowElement.name} vers ${colElement.name}`}
+                                                                        aria-label={`${danger ? danger + ' · ' : ''}${links.length} relation${links.length > 1 ? 's' : ''} de ${rowElement.name} vers ${colElement.name}`}
                                                                         onClick={() => {
                                                                             setSelectedCellKey(cellKey);
-                                                                            setSelectedLinkIndex(0);
+                                                                            setSelectedLinkIndex(Math.max(firstDanger, 0));
                                                                         }}
                                                                     >
-                                                                        {links.length > 1 ? `${links.length} relations` : relationPresentation(links[0]).label}
+                                                                        {danger ?? (links.length > 1 ? `${links.length} relations` : relationPresentation(links[0]).label)}
                                                                         {links.length > 1 && <span className="block text-[10px] opacity-80">Voir tous les mécanismes</span>}
                                                                         {links.length === 1 && interactionEffectLabel(links[0].interactionEffect) &&
                                                                             <span className="block text-[10px] opacity-80">{interactionEffectLabel(links[0].interactionEffect)}</span>}
@@ -314,7 +318,7 @@ export function RelationshipMatrix({
                                                                             {frenchMedicalLabel(rowElement.name)} → {frenchMedicalLabel(colElement.name)}
                                                                         </p>
                                                                         {links.map((link, index) => <p key={index} className="text-xs">
-                                                                            {relationPresentation(link).label}{interactionEffectLabel(link.interactionEffect) ? ` · ${interactionEffectLabel(link.interactionEffect)}` : ''}
+                                                                            {clinicalDangerLabel(link) ?? relationPresentation(link).label}{interactionEffectLabel(link.interactionEffect) ? ` · ${interactionEffectLabel(link.interactionEffect)}` : ''}
                                                                         </p>)}
                                                                         <p className="text-xs text-muted-foreground italic">Ouvrir les relations, leurs sources et leurs limites</p>
                                                                     </div>
@@ -412,7 +416,7 @@ export function RelationshipMatrix({
                                 <button key={index} type="button" aria-pressed={currentLinkIndex === index}
                                     onClick={() => setSelectedLinkIndex(index)}
                                     className={`block w-full rounded-md border p-2 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${currentLinkIndex === index ? 'border-primary bg-primary/10' : 'border-transparent hover:bg-muted'}`}>
-                                    {index + 1}. {relationPresentation(link).label}
+                                    {index + 1}. {clinicalDangerLabel(link) ?? relationPresentation(link).label}
                                     {interactionEffectLabel(link.interactionEffect) && <span className="mt-0.5 block text-muted-foreground">{interactionEffectLabel(link.interactionEffect)}</span>}
                                 </button>
                             ))}
@@ -446,7 +450,7 @@ export function RelationshipMatrix({
                             </div>
 
                             <div className="rounded-lg border p-3 text-sm">
-                                <strong>{relationPresentation(selectedLink).label}</strong>
+                                <strong>{clinicalDangerLabel(selectedLink) ?? relationPresentation(selectedLink).label}</strong>
                                 {interactionEffectLabel(selectedLink.interactionEffect) && <p className="mt-1 font-medium">{interactionEffectLabel(selectedLink.interactionEffect)}</p>}
                                 <p className="mt-1 text-muted-foreground">{relationPresentation(selectedLink).description}</p>
                                 {selectedLink.contextLimitations?.map(note => <p key={note} className="mt-1 text-xs">{note}</p>)}

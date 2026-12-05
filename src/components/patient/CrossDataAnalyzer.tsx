@@ -1,5 +1,6 @@
 import { relationPresentation, type RelationMetadata } from '../../../supabase/functions/cross-data-analyzer/relation-contract';
-import { canDisplayRiskScore, clinicalSourceUrls, interactionEffectLabel } from './crossDataDisplay';
+import { frenchMedicalLabel } from '../../../supabase/functions/_shared/medical-terminology';
+import { clinicalDangerLabel, needsVaricellaWarning, canDisplayRiskScore, clinicalSourceUrls, interactionEffectLabel } from './crossDataDisplay';
 import type { PairAssessment } from '../../../supabase/functions/cross-data-analyzer/analysis-utils';
 import { ensureAnalysisShape } from '../../../supabase/functions/cross-data-analyzer/analysis-utils';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
@@ -868,6 +869,18 @@ const CrossDataAnalyzer = ({ patientData }: CrossDataAnalyzerProps) => {
     return filteredItems.every(item => selected.includes(item.id));
   };
 
+  const recordedVaricellaWarning = needsVaricellaWarning(displayedElements.filter(e => e.type === 'pathology').map(e => e.name));
+  const draftVaricellaWarning = useMemo(() => selectionScope === scopeKey && needsVaricellaWarning(
+    pathologies.filter(p => storedPathologies.includes(p.id)).map(p => p.name)
+  ), [pathologies, storedPathologies, selectionScope, scopeKey]);
+  const showReport = viewMode === 'list' || graphMatchesSnapshot;
+  const showRecordedWarning = showReport && recordedVaricellaWarning;
+  const selectedMedicineNames = showRecordedWarning
+    ? displayedElements.filter(e => e.type === 'medication' || e.type === 'treatment').map(e => e.name)
+    : draftVaricellaWarning ? [...medications.filter(m => selectedMedications.includes(m.id)),
+        ...treatments.filter(t => selectedTreatments.includes(t.id))].map(e => e.name) : [];
+  const dangerLinks = showReport ? (result?.causalLinks ?? []).filter(link => clinicalDangerLabel(link)) : [];
+
   const getTotalSelected = () =>
     selectedPathologies.length + selectedSymptoms.length + selectedTreatments.length + selectedMedications.length;
 
@@ -1147,6 +1160,31 @@ const CrossDataAnalyzer = ({ patientData }: CrossDataAnalyzerProps) => {
           </div>
         </CardHeader>
         <CardContent className="space-y-6">
+          {(showRecordedWarning || (viewMode === 'list' && draftVaricellaWarning)) && (
+            <section role="alert" className="space-y-1 rounded-md border-2 border-destructive bg-destructive/5 p-4">
+              <h3 className="flex items-center gap-2 font-bold text-destructive"><AlertTriangle aria-hidden="true" /> Danger de varicelle grave en cas d’immunosuppression</h3>
+              <p className="text-sm">{showRecordedWarning ? 'Analyse affichée' : 'Nouvelle sélection'} · Varicelle et syndrome néphrotique</p>
+              <p className="text-sm">{selectedMedicineNames.length
+                ? 'Traitements sélectionnés à vérifier : ' + selectedMedicineNames.map(frenchMedicalLabel).join(', ')
+                : 'Traitement immunosuppresseur en cours : information à vérifier.'}</p>
+              <p>Vérifier le traitement en cours, la dose de corticoïdes, l’immunité contre la varicelle et la date du contact. En cas d’exposition réelle sous immunosuppresseur, contacter rapidement l’équipe soignante.</p>
+              <a className="underline" href="https://pmc.ncbi.nlm.nih.gov/articles/PMC9589698/" target="_blank" rel="noreferrer">Recommandations de néphrologie pédiatrique (IPNA)</a>
+            </section>
+          )}
+          {dangerLinks.length > 0 && (
+            <section role="alert" className="space-y-2 rounded-md border-2 border-destructive bg-destructive/5 p-4">
+              <h3 className="flex items-center gap-2 font-bold text-destructive"><AlertTriangle aria-hidden="true" /> Alertes de danger de l’analyse affichée</h3>
+              <ul className="space-y-2">{dangerLinks.map((link, index) => (
+                <li key={index}>
+                  <strong>{clinicalDangerLabel(link)} · {frenchMedicalLabel(link.from)} → {frenchMedicalLabel(link.to)}</strong>
+                  <p className="text-sm">{link.evidence}</p>
+                  {link.contextLimitations?.map((limit, i) => <p key={i} className="text-sm">{limit}</p>)}
+                  {clinicalSourceUrls([...(link.webSources ?? []), ...(link.evidenceQuotes ?? []).map(q => q.url)]).map((url, i) =>
+                    <a key={url} className="mr-2 text-sm underline" href={url} target="_blank" rel="noreferrer">Source {i + 1}</a>)}
+                </li>
+              ))}</ul>
+            </section>
+          )}
           {displayedJob && (
             <div className="rounded-md border p-3 space-y-2">
               <p className="text-xs font-medium">Analyse enregistrée · {displayedElements.length} éléments</p>
@@ -2277,7 +2315,7 @@ function CausalLinkCard({ link }: { link: CausalLink }) {
             <span className="text-sm font-medium">{link.to}</span>
           </div>
 
-          <Badge variant="secondary">{relationPresentation(link).label}</Badge>
+          <Badge variant={clinicalDangerLabel(link) ? 'destructive' : 'secondary'}>{clinicalDangerLabel(link) ?? relationPresentation(link).label}</Badge>
           {interactionEffectLabel(link.interactionEffect) && <Badge variant="outline">{interactionEffectLabel(link.interactionEffect)}</Badge>}
 
           <Badge variant="outline">{link.evidenceSupport === 'direct' ? 'Passage source à vérifier' : 'Contexte, pas de causalité établie'}</Badge>

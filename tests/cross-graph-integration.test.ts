@@ -441,3 +441,16 @@ test('the page restores the job once, preserves a changed draft during polling a
   assert.deepEqual(request.medicationIds, []);
   assert.deepEqual(request.externalMedications, [{ id: 'snapshot-missing-medication', name: 'Médicament sauvegardé' }]);
 });
+
+test('a severe contextual mechanism takes priority in its own matrix cell and opens its evidence first', async () => {
+  const links = [matrixLink('Autre mécanisme.', 'unknown'),
+    { ...matrixLink('Complication grave dans une population spécifique.', 'increase_toxicity'), dangerLevel: 'high', evidenceSupport: 'contextual' }];
+  const matrix = mountGraph(matrixFixture(links), { component: 'RelationshipMatrix' });
+  let tree = await matrix.flush();
+  const cell = matrixCell(tree, 0, 1);
+  assert.match(textContent(cell), /Danger élevé · contexte à vérifier/);
+  assert.doesNotMatch(textContent(matrixCell(tree, 1, 0)), /Danger/);
+  (descendants(cell).find(item => item.type === 'button')!.props.onClick as () => void)();
+  tree = await matrix.flush();
+  assert.ok(descendants(tree).some(item => item.props['aria-pressed'] === true && textContent(item).includes('Danger élevé')));
+});
