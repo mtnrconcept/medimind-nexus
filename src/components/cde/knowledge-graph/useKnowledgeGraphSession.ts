@@ -114,7 +114,7 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
     initialized.current = key;
     const base = seedGraph(paths);
     loadGraph(base);
-    void run({ body: { topic: paths[0], pathologies: paths, max_nodes: Math.max(8, paths.length + 4), max_depth: 2,
+    void run({ body: { topic: paths[0], pathologies: paths, max_nodes: 60, max_depth: 3,
       include_pubmed: true, include_fda: true, streaming: true }, base, scope: 'initial' });
   }, [isOpen, key, initialData, loadGraph, publish, run]);
 
@@ -123,7 +123,7 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
     const normalized = normalizeKnowledgeGraph(base);
     const ordered = [...normalized.nodes].sort((a, b) => Number(b.id === node.id) - Number(a.id === node.id));
     void run({ base, focusId: node.id, scope: `expand-${node.id}-${normalized.nodes.length}`,
-      body: { topic: node.name, topic_type: node.node_type, max_nodes: 12, max_depth: 3,
+      body: { topic: node.name, topic_type: node.node_type, max_nodes: 40, max_depth: 3,
         ...(node.node_type === 'DRUG' || node.node_type === 'MEDICATION' ? { medication: node.name } : {}),
         include_pubmed: true, include_fda: true, streaming: true,
         existing_nodes: ordered.slice(0, 150).map(item => ({ id: item.id, name: item.name, node_type: item.node_type,
@@ -136,7 +136,7 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
     const root = graph.nodes.find(node => graph.root_ids.includes(node.id)) ?? graph.nodes[0];
     if (!root) return;
     void run({ base, focusId: root.id, scope: `deeper-${graph.nodes.length}-${graph.edges.length}`,
-      body: { topic: root.name, topic_type: root.node_type, max_nodes: 18, max_depth: 4,
+      body: { topic: root.name, topic_type: root.node_type, max_nodes: 80, max_depth: 4,
         include_pubmed: true, include_fda: true, streaming: true,
         existing_nodes: graph.nodes.slice(0, 150).map(item => ({ id: item.id, name: item.name, node_type: item.node_type,
           canonical_id: item.canonical_id, family: item.family })) } });

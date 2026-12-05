@@ -297,6 +297,7 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
         </section>
         {(research?.source_statuses?.length > 0 || research?.limitations?.length > 0 || dataIssues > 0) && <details className="kg-provenance">
           <summary>Sources et état de la recherche {research?.status === 'partial' || research?.status === 'unavailable' ? '· Partiel' : ''}</summary>
+          <p>La recherche ne couvre pas nécessairement toutes les connaissances disponibles. Utilisez « Analyse approfondie » ou « Explorer les liens » pour chercher d’autres relations.</p>
           <p>Une référence retrouvée atteste sa provenance. La qualification de chaque relation reste liée à son contenu et à son contexte.</p>
           {research?.summary && <p>{research.summary}</p>}
           {research?.source_statuses?.map((source, index) => <div key={`${source.source}-${index}`}><strong>{source.source}</strong><span>{({ available: 'Consultée', partial: 'Partielle', empty: 'Aucun résultat retourné', unavailable: 'Indisponible', skipped: 'Non consultée' } as Record<string, string>)[source.status] || 'État inconnu'} · {source.count} notice{source.count > 1 ? 's' : ''}</span>{source.detail && <p>{source.detail}</p>}</div>)}

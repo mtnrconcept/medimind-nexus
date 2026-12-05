@@ -49,6 +49,8 @@ Le flux émet les centres, les phases `progress`, les états `sources`, les nœu
 
 Une page est bornée à 150 nœuds retournés, centres inclus, et une profondeur maximale de 4 liens depuis ses centres ou les concepts existants servant d’ancrage. Le graphe accumule les pages lors des explorations successives ; cette borne ne limite donc pas sa taille totale ni sa distance cumulée au premier centre. Les états `truncated` et `exhaustive: false` évitent de présenter une page finie comme une liste exhaustive de toute la littérature. Les concepts partagés conservent `parent_pathologies` ; cette appartenance ne crée pas de lien scientifique.
 
+Le lancement demande jusqu’à 60 nœuds et trois liens de profondeur ; une expansion de nœud en demande jusqu’à 40 et l’analyse approfondie jusqu’à 80, à quatre liens. Ces plafonds ne garantissent pas un nombre de résultats : seuls les concepts et relations renvoyés et validés sont affichés. Le mode local conserve sa limite de 35 nœuds par recherche et ne vérifie pas les références externes. Les recherches complémentaires consomment des ressources et peuvent être répétées ; elles ne garantissent pas l’exhaustivité.
+
 Le mode Cloud utilise le transport durable existant (`ai-tool-jobs`). Détacher l’observation à la fermeture du composant n’annule pas une tâche serveur acceptée. La reprise conserve les résultats partiels et utilise de nouveaux espaces d’identifiants pour les nouvelles tentatives. Les références du mode local restent non vérifiées, puisque ce modèle ne consulte pas les sources publiques.
 
 ## Sauvegardes et compatibilité
