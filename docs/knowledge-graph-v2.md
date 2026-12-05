@@ -128,3 +128,11 @@ Le test `astra-pair-schema.test.ts` est également aligné sur les lots de quatr
 - `tests/knowledge-graph-research.test.ts`
 - `tests/knowledge-graph-stream.test.ts`
 - `tsconfig.knowledge-graph.json`
+
+### Profondeur et navigation 3D — 5 décembre 2026
+
+- En 3D, les cinq niveaux occupent des enveloppes sphériques réparties selon les trois axes ; leur distance au centre conserve le niveau sémantique. La vue 2D garde ses anneaux.
+- La caméra en perspective donne naturellement une taille apparente variable selon la profondeur.
+- Cliquer sur une sphère ou son étiquette déclenche un rapprochement de 900 ms avec décélération cubique, également sur une sélection répétée. La préférence de réduction des animations est respectée.
+- La navigation manuelle interrompt le mouvement. Le bouton Recentrer restitue la vue globale, ajustée à la profondeur et au format de l’écran. Les positions déplacées restent prioritaires.
+- Fichiers : `KnowledgeGraphExplorer.tsx`, `KnowledgeGraphScene.tsx`, `semanticLevels.ts`, `camera.ts`, `tests/knowledge-graph-depth.test.ts`.

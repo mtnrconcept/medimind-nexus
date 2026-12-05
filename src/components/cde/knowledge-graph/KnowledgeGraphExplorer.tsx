@@ -165,7 +165,7 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
   const center = graph.nodes.find(node => node.id === rootId);
   const lookup = useMemo(() => new Map(graph.nodes.map(node => [node.id, node])), [graph]);
   const nodeLevels = useMemo(() => semanticLevels(graph, rootId), [graph, rootId]);
-  const layout = useMemo(() => buildSemanticLayout(graph, rootId, nodeLevels, positions), [graph, rootId, nodeLevels, positions]);
+  const layout = useMemo(() => buildSemanticLayout(graph, rootId, nodeLevels, positions, mode), [graph, rootId, nodeLevels, positions, mode]);
   const distances = useMemo(() => getGraphDistances(graph, rootId), [graph, rootId]);
   const familyCounts = useMemo(() => {
     const result = new Map<GraphFamily, number>();

@@ -29,7 +29,7 @@ export function semanticLevels(graph: KnowledgeGraphModel, centerId: string): Ma
 }
 
 export function buildSemanticLayout(graph: KnowledgeGraphModel, centerId: string,
-  levels: Map<string, SemanticLevel | null>, overrides: Record<string, Point3> = {}): ConstellationLayout {
+  levels: Map<string, SemanticLevel | null>, overrides: Record<string, Point3> = {}, mode: '2d' | '3d' = '2d'): ConstellationLayout {
   const radii = [150, 265, 385, 505, 625, 750];
   const positions = new Map<string, Point3>();
   const nodes: PositionedNode[] = [];
@@ -47,7 +47,15 @@ export function buildSemanticLayout(graph: KnowledgeGraphModel, centerId: string
       .sort((a, b) => a.family.localeCompare(b.family) || a.id.localeCompare(b.id));
     members.forEach((node, index) => {
       const angle = Math.PI / 2 - (index * 2 * Math.PI / Math.max(1, members.length));
-      add(node, [Math.cos(angle) * radii[i], Math.sin(angle) * radii[i], 0], false, members.length <= 12 || index < 6);
+      // Fibonacci shells spread each semantic level over the full sphere.
+      // A nonzero phase also gives sparse levels a visible front/back offset.
+      const z = 1 - 2 * (index + 0.5) / (members.length + 0.5);
+      const longitude = index * Math.PI * (3 - Math.sqrt(5)) + i * 0.7;
+      const equator = Math.sqrt(1 - z * z);
+      const position: Point3 = mode === '3d'
+        ? [Math.cos(longitude) * equator * radii[i], Math.sin(longitude) * equator * radii[i], z * radii[i]]
+        : [Math.cos(angle) * radii[i], Math.sin(angle) * radii[i], 0];
+      add(node, position, false, members.length <= 12 || index < 6);
     });
   }
   const extent = Math.max(850, ...nodes.map(item => Math.max(Math.abs(item.position[0]), Math.abs(item.position[1])) + 120));

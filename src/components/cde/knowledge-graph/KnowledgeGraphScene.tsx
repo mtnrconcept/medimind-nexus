@@ -4,6 +4,7 @@ import { Html, Line, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { GRAPH_FAMILIES, type KnowledgeEdge } from '@/lib/knowledgeGraph/model';
+import { easeOutCubic, perspectiveFitDistance } from '@/lib/knowledgeGraph/camera';
 import { connectionPoints, type ConstellationLayout, type PositionedNode, type Point3 } from '@/lib/knowledgeGraph/layout';
 
 export interface CameraCommand { type: 'fit' | 'in' | 'out'; sequence: number }
@@ -55,40 +56,76 @@ function ContextLossGuard({ onFallback }: { onFallback: () => void }) {
   return null;
 }
 
-function CameraRig({ command, bounds }: { command: CameraCommand; bounds: ConstellationLayout['bounds'] }) {
+function CameraRig({ command, layout, selectedNodeId, focusSequence }: {
+  command: CameraCommand; layout: ConstellationLayout; selectedNodeId: string | null; focusSequence: number;
+}) {
   const { camera, size, invalidate } = useThree();
   const controls = useRef<OrbitControlsImpl>(null);
-  const fit = useRef(1);
-  const latestBounds = useRef(bounds);
-  latestBounds.current = bounds;
-  useEffect(() => {
-    const extent = latestBounds.current;
-    fit.current = Math.min(size.width / extent.width, size.height / extent.height) * 0.94;
-    camera.zoom = fit.current;
-    camera.position.set(24, 16, 1200);
+  const latestLayout = useRef(layout);
+  latestLayout.current = layout;
+  const flight = useRef<{
+    startedAt: number; duration: number; from: THREE.Vector3; to: THREE.Vector3;
+    targetFrom: THREE.Vector3; targetTo: THREE.Vector3;
+  } | null>(null);
+  const fitCamera = () => {
+    flight.current = null;
+    const { bounds, nodes } = latestLayout.current;
+    const depth = Math.max(100, ...nodes.map(item => Math.abs(item.position[2]) * 2 + item.radius * 2));
+    const distance = perspectiveFitDistance(bounds.width, bounds.height, depth,
+      (camera as THREE.PerspectiveCamera).fov, size.width / Math.max(1, size.height));
+    camera.zoom = 1;
+    camera.position.set(0, 0, distance);
     camera.up.set(0, 1, 0);
     camera.lookAt(0, 0, 0);
     camera.updateProjectionMatrix();
     controls.current?.target.set(0, 0, 0);
     controls.current?.update();
     invalidate();
-  }, [camera, size.width, size.height, invalidate]);
+  };
+  const fitCameraRef = useRef(fitCamera);
+  fitCameraRef.current = fitCamera;
+  useEffect(() => { fitCameraRef.current(); }, [camera, size.width, size.height]);
   useEffect(() => {
-    if (command.type === 'fit') {
-      const extent = latestBounds.current;
-      fit.current = Math.min(size.width / extent.width, size.height / extent.height) * 0.94;
-      camera.zoom = fit.current;
-      camera.position.set(24, 16, 1200);
-      camera.up.set(0, 1, 0);
-      controls.current?.target.set(0, 0, 0);
-      camera.lookAt(0, 0, 0);
-    } else camera.zoom = THREE.MathUtils.clamp(camera.zoom * (command.type === 'in' ? 1.25 : 0.8), 0.12, 6);
-    camera.updateProjectionMatrix();
-    controls.current?.update();
+    if (command.type === 'fit') fitCameraRef.current();
+    else {
+      flight.current = null;
+      const target = controls.current?.target ?? new THREE.Vector3();
+      camera.position.sub(target).multiplyScalar(command.type === 'in' ? 0.8 : 1.25).add(target);
+      controls.current?.update();
+      invalidate();
+    }
+  }, [command, camera, invalidate]);
+  useEffect(() => {
+    if (!selectedNodeId || !controls.current) { flight.current = null; return; }
+    const node = latestLayout.current.nodes.find(item => item.node.id === selectedNodeId);
+    if (!node) return;
+    const targetTo = new THREE.Vector3(...node.position);
+    const direction = camera.position.clone().sub(controls.current.target).normalize();
+    if (direction.lengthSq() === 0) direction.set(0, 0, 1);
+    const distance = Math.max(120, node.radius * 7);
+    flight.current = {
+      startedAt: performance.now(), duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 0.9,
+      from: camera.position.clone(), to: targetTo.clone().addScaledVector(direction, distance),
+      targetFrom: controls.current.target.clone(), targetTo,
+    };
     invalidate();
-  }, [command, camera, invalidate, size.width, size.height]);
+  }, [selectedNodeId, focusSequence, camera, invalidate]);
+  useFrame(() => {
+    const current = flight.current;
+    if (!current || !controls.current) return;
+    // Demand rendering may resume after a long idle; a stale frame delta would skip the animation.
+    const elapsed = (performance.now() - current.startedAt) / 1000;
+    const progress = current.duration === 0 ? 1 : Math.min(1, elapsed / current.duration);
+    const eased = easeOutCubic(progress);
+    camera.position.lerpVectors(current.from, current.to, eased);
+    controls.current.target.lerpVectors(current.targetFrom, current.targetTo, eased);
+    controls.current.update();
+    if (progress === 1) flight.current = null;
+    else invalidate();
+  });
   return <OrbitControls ref={controls} makeDefault enableDamping={false} enablePan screenSpacePanning
-    minZoom={0.12} maxZoom={6} rotateSpeed={0.5} zoomSpeed={0.8}
+    minDistance={30} maxDistance={20000} rotateSpeed={0.5} zoomSpeed={0.8}
+    onStart={() => { flight.current = null; }}
     mouseButtons={{ LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN }} />;
 }
 
@@ -225,8 +262,9 @@ function SceneNodes(props: GraphSceneProps) {
 
 function WebGLScene(props: GraphSceneProps) {
   const { layout, visibleNodeIds, focus, highlightedNodes, highlightedEdges } = props;
+  const [focusSequence, setFocusSequence] = useState(0);
   return <CanvasBoundary onFallback={props.onFallback}>
-    <Canvas orthographic camera={{ position: [24, 16, 1200], near: 0.1, far: 5000, zoom: 0.8 }}
+    <Canvas camera={{ position: [0, 0, 2800], fov: 45, near: 1, far: 30000 }}
       dpr={[1, 1.75]} frameloop="demand" gl={{ antialias: true, alpha: true, powerPreference: 'high-performance' }}
       onCreated={({ gl }) => { gl.domElement.setAttribute('aria-label', 'Graphe de connaissances en trois dimensions'); }}
       onPointerMissed={event => {
@@ -237,9 +275,16 @@ function WebGLScene(props: GraphSceneProps) {
       <ambientLight intensity={0.95} /><directionalLight position={[-350, 600, 900]} intensity={2.2} />
       <pointLight position={[300, -200, 450]} intensity={0.65} />
       <ContextLossGuard onFallback={props.onFallback} />
-      <CameraRig command={props.command} bounds={layout.bounds} />
+      <CameraRig command={props.command} layout={layout} selectedNodeId={props.selectedNodeId} focusSequence={focusSequence} />
       <Suspense fallback={null}>
-        {layout.rings?.map(ring => <group key={ring.level}><Line points={Array.from({ length: 129 }, (_, i): Point3 => [Math.cos(i / 128 * Math.PI * 2) * ring.radius, Math.sin(i / 128 * Math.PI * 2) * ring.radius, -2])} color="#7b98c2" transparent opacity={0.2} lineWidth={0.8} raycast={() => null} /><Html position={[0, -ring.radius, 0]} center style={{ pointerEvents: 'none' }}><span className="kg-ring-label">Niveau {ring.level}</span></Html></group>)}
+        {layout.rings?.map(ring => <group key={ring.level}>
+          {[0, 1, 2].map(axis => <Line key={axis} points={Array.from({ length: 129 }, (_, i): Point3 => {
+            const a = Math.cos(i / 128 * Math.PI * 2) * ring.radius;
+            const b = Math.sin(i / 128 * Math.PI * 2) * ring.radius;
+            return axis === 0 ? [a, b, 0] : axis === 1 ? [a, 0, b] : [0, a, b];
+          })} color="#7b98c2" transparent opacity={0.12} lineWidth={0.8} raycast={() => null} />)}
+          <Html position={[0, -ring.radius, 0]} center style={{ pointerEvents: 'none' }}><span className="kg-ring-label">Niveau {ring.level}</span></Html>
+        </group>)}
         {layout.groups.filter(group => group.nodeIds.some(id => visibleNodeIds.has(id))).map(group => <group key={group.family} position={group.position}>
           <mesh scale={[group.radius[0], group.radius[1], 1]} raycast={() => null}>
             <circleGeometry args={[1, 64]} /><meshBasicMaterial color={colorOf(group.family)} transparent opacity={0.055} depthWrite={false} side={THREE.DoubleSide} />
@@ -258,7 +303,7 @@ function WebGLScene(props: GraphSceneProps) {
         {props.edges.map(edge => <RelationLine key={edge.id} edge={edge} layout={layout}
           active={props.selectedEdgeId === edge.id || highlightedEdges.has(edge.id)}
           dimmed={focus && highlightedEdges.size > 0 && !highlightedEdges.has(edge.id)} onSelect={() => props.onSelectEdge(edge.id)} />)}
-        <SceneNodes {...props} />
+        <SceneNodes {...props} onSelectNode={id => { setFocusSequence(value => value + 1); props.onSelectNode(id); }} />
       </Suspense>
     </Canvas>
   </CanvasBoundary>;
