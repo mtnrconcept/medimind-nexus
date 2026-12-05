@@ -22,6 +22,8 @@ export type CellGemmaResult = {
   quantized_4bit: boolean;
   research_only: true;
   evidence_level: 'computational_hypothesis';
+  revision: string | null;
+  generation_seed: number | null;
   warning: string;
 };
 const plain = (v: unknown): v is Record<string, unknown> =>
@@ -73,6 +75,8 @@ export function parseCellGemmaResult(raw: unknown, input: CellGemmaInput): CellG
       predicted_change: value.predicted_change as number };
   });
   return { model: CELLGEMMA_MODEL, dataset: input.dataset, residual_genes: raw.residual_genes,
+    revision: typeof raw.revision === 'string' && /^[a-f0-9]{40}$/.test(raw.revision) ? raw.revision : null,
+    generation_seed: Number.isSafeInteger(raw.generation_seed) ? Number(raw.generation_seed) : null,
     expression_changes: changes, quantized_4bit: raw.quantized_4bit as boolean,
     research_only: true, evidence_level: 'computational_hypothesis', warning: RESEARCH_WARNING };
 }

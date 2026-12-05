@@ -1,0 +1,19 @@
+{
+  "id": "a549-observed-concordance-v1",
+  "scope": "Expression observée après exposition au vorinostat dans la lignée humaine A549",
+  "discovery_series": "GSE116451",
+  "discovery_benchmark_sha256": "3ee0b1cca020cf001ec9a34038fe6ce0835ffef971c92d0e803cda2f516ba6ac",
+  "screen_min_rma_each": 0.5,
+  "screen_min_rma_high": 0.75,
+  "external_min_fold": 1.5,
+  "external_max_adjusted_p": 0.05,
+  "primary_hours": 24,
+  "exact_dose_um": 5,
+  "min_biological_replicates_per_arm": 3,
+  "frozen_replication_series": "GSE282762",
+  "external_panel_sha256": "3d4cadd6f940b5374c638fe80c85fec5c21b2b8ca9b78eef8338dfc2993018f3",
+  "matrix_sha256": "f53e2dd51fb56d66e936c8f19ed4fc10d50261d240996b7bcf7dee161dc94ab5",
+  "24h_contrast_sha256": "fd994b9f4e85698eaf2768bb1c6eb3b7d41f1089a4883aee11c11a5f20a51406",
+  "48h_contrast_sha256": "0377fb1a2df1ac189032b833e38d009af83dab8f64e0977f23e5514664ac4364",
+  "interpretation": "Conserver tous les candidats sélectionnés sur la seule étude initiale. Les sorties GPU sont des répétitions de calcul. Le suivi à 48 h est descriptif et appartient à la même étude. Les différences de dose sont toujours indiquées."
+}

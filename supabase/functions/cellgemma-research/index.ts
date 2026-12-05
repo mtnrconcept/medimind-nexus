@@ -1,6 +1,8 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.86.2';
 import { CELLGEMMA_MODEL, parseCellGemmaInput, parseCellGemmaResult } from './contract.ts';
 
+import { forwardCampaign, parseCampaign } from './campaign.ts';
+
 const headers = {
   'Content-Type': 'application/json',
   'Access-Control-Allow-Origin': '*',
@@ -47,17 +49,26 @@ Deno.serve(async req => {
   } catch { return json({ error: 'Invalid inference endpoint configuration' }, 503); }
 
   let input;
+  let command;
   try {
     if (Number(req.headers.get('content-length') || 0) > 4096) throw new Error('Invalid length');
     const body = await req.text();
     if (body.length > 4096) throw new Error('Invalid length');
-    input = parseCellGemmaInput(JSON.parse(body));
+    const parsed = JSON.parse(body);
+    if (parsed && typeof parsed === 'object' && 'action' in parsed) command = parseCampaign(parsed);
+    else input = parseCellGemmaInput(parsed);
   } catch {
     return json({ error: 'Expected a public experimental control index and drug or CRISPR metadata only; never patient records' }, 400);
   }
 
   try {
+    if (command) {
+      const reply = await forwardCampaign(command, url, serverToken);
+      return json(reply.body, reply.status);
+    }
+    if (!input) return json({error: 'Invalid input'}, 400);
     const reply = await fetch(url, {
+      redirect: 'error',
       method: 'POST',
       headers: { Authorization: 'Bearer ' + serverToken, 'Content-Type': 'application/json', 'ngrok-skip-browser-warning': '1' },
       body: JSON.stringify({ model: CELLGEMMA_MODEL, ...input }),
