@@ -137,13 +137,7 @@ def refresh(directory, now=None):
         db.execute("BEGIN IMMEDIATE")
         old = db.execute("SELECT checked, phase, payload FROM report WHERE id=1").fetchone()
         revision = sha256(Path(__file__).read_bytes()).hexdigest()
-        if old and json.loads(old[2]).get("revision") == revision and now-old[0] < 3600:
-            return json.loads(old[2])
         previous = json.loads(old[2]) if old else {}
-        failed = bool(previous.get("errors"))
-        phase = old[1] if old and (failed or now-old[0] < DAY and now//DAY == old[0]//DAY) else (old[1]+1)%3 if old else 0
-        requests = [("anchors","fixed")] + [("registry",n) for n in sorted({s[1] for s in STUDIES.values() if s[1]})]
-        last_questions = {q["id"]:q for q in previous.get("questions",[])}
         suggestion = None
         try:
             proposal = json.loads((directory/"next-research.json").read_text())
@@ -156,6 +150,12 @@ def refresh(directory, now=None):
                 suggestion = proposal
         except (OSError,ValueError,TypeError,KeyError):
             pass
+        if old and previous.get("revision") == revision and now-old[0] < 3600 and not suggestion:
+            return previous
+        failed = bool(previous.get("errors"))
+        phase = old[1] if old and (failed or now-old[0] < DAY and now//DAY == old[0]//DAY) else (old[1]+1)%3 if old else 0
+        requests = [("anchors","fixed")] + [("registry",n) for n in sorted({s[1] for s in STUDIES.values() if s[1]})]
+        last_questions = {q["id"]:q for q in previous.get("questions",[])}
         for key in TOPICS:
             # Alternate safety, replication and broad surveillance. An unresolved signal
             # triggers a safety search first, independently for each comparison.
