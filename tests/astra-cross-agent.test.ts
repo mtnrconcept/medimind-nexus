@@ -222,3 +222,25 @@ test('new review jobs use Sol high while historical jobs retain their saved Astr
   const previous = buildAgentRequest(legacy, { kind: 'plan', pairs: [] });
   assert.equal(previous.options.model, ASTRA_MODEL);
 });
+
+test('final review updates the graph, directional assessment and saved matrix together', () => {
+  const state = createAgentState(elements.slice(0, 2));
+  const step = nextAgentStep(state), pair = step.pairs[0];
+  const cell = rawCell(pair);
+  const direction = { ...cell.directions[0], verdict: 'cited_relation', sourceUrls: [source.url] };
+  const link = { fromKey: direction.fromKey, toKey: direction.toKey, evidence: 'Association documentaire synthétique.',
+    relationKind: 'risk_factor', evidenceSupport: 'contextual', dangerLevel: 'high', sourceUrls: [source.url] };
+  applyAgentResult(state, step, { cells: [{ ...cell, directions: [direction, cell.directions[1]], links: [link] }] }, [source], 1,
+    { webSearchQueries: researchQueries(state), webQueryCalls: 1 });
+  const plan = { status: 'no_change_supported', summary: 'Vérification documentaire uniquement.', candidates: [], options: [], missingData: [], globalRisks: [] };
+  applyAgentResult(state, nextAgentStep(state), plan, [source], 1);
+  const reversed = { ...direction, fromKey: link.toKey, toKey: link.fromKey };
+  const corrected = { ...cell, directions: [cell.directions[0], reversed], links: [{ ...link, fromKey: reversed.fromKey, toKey: reversed.toKey }] };
+  assert.throws(() => applyAgentResult(state, nextAgentStep(state), { ...plan, correctedCells: [corrected, corrected] }, [], 0), /répétée/);
+  assert.equal(state.cells[pair.pairHash][0].from, pair.left.name);
+  applyAgentResult(state, nextAgentStep(state), { ...plan, correctedCells: [corrected] }, [], 0);
+  assert.deepEqual(state.analysis.causalLinks, state.cells[pair.pairHash]);
+  assert.equal(state.analysis.causalLinks[0].from, pair.right.name);
+  assert.equal(state.analysis.pairAssessments![0].searchVerification, 'planned_query');
+  assert.equal(state.analysis.pairAssessments![0].directions![1].verdict, 'cited_relation');
+});

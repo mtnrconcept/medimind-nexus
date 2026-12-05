@@ -1,4 +1,4 @@
-import { clinicalDangerLabel } from './crossDataDisplay';
+import { clinicalRoleLabel, clinicalDangerLabel } from './crossDataDisplay';
 import { relationPresentation, type RelationMetadata } from '../../../supabase/functions/cross-data-analyzer/relation-contract';
 import { frenchMedicalLabel } from '../../../supabase/functions/_shared/medical-terminology';
 import { useMemo, useState } from 'react';
@@ -164,9 +164,8 @@ export function RelationshipMatrix({
     // the reverse direction must never borrow its relation or its conclusion.
     const linksByDirection = useMemo(() => {
         const index = new Map<string, CausalLink[]>();
-        const links = snapshot
-            ? Object.values(snapshotCells).flatMap(value => Array.isArray(value) ? value : []) as CausalLink[]
-            : analysisResult?.causalLinks || [];
+        const links = analysisResult?.causalLinks ??
+            Object.values(snapshotCells).flatMap(value => Array.isArray(value) ? value : []) as CausalLink[];
         for (const link of links) {
             if (!link || typeof link.from !== 'string' || typeof link.to !== 'string') continue;
             const key = directionKey({ name: link.from, type: link.fromType }, { name: link.to, type: link.toType });
@@ -306,7 +305,7 @@ export function RelationshipMatrix({
                                                                             setSelectedLinkIndex(Math.max(firstDanger, 0));
                                                                         }}
                                                                     >
-                                                                        {danger ?? (links.length > 1 ? `${links.length} relations` : relationPresentation(links[0]).label)}
+                                                                        {danger ?? (links.length > 1 ? `${links.length} relations` : clinicalRoleLabel(links[0]) ?? relationPresentation(links[0]).label)}
                                                                         {links.length > 1 && <span className="block text-[10px] opacity-80">Voir tous les mécanismes</span>}
                                                                         {links.length === 1 && interactionEffectLabel(links[0].interactionEffect) &&
                                                                             <span className="block text-[10px] opacity-80">{interactionEffectLabel(links[0].interactionEffect)}</span>}

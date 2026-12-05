@@ -1,8 +1,8 @@
 import { relationPresentation, type RelationMetadata } from '../../../supabase/functions/cross-data-analyzer/relation-contract';
 import { frenchMedicalLabel } from '../../../supabase/functions/_shared/medical-terminology';
-import { clinicalDangerLabel, needsVaricellaWarning, canDisplayRiskScore, clinicalSourceUrls, interactionEffectLabel } from './crossDataDisplay';
+import { reconcileArchivedDirection, groupRiskPairs, clinicalDangerLabel, needsVaricellaWarning, canDisplayRiskScore, clinicalSourceUrls, interactionEffectLabel } from './crossDataDisplay';
 import type { PairAssessment } from '../../../supabase/functions/cross-data-analyzer/analysis-utils';
-import { ensureAnalysisShape } from '../../../supabase/functions/cross-data-analyzer/analysis-utils';
+import { buildPairHash, ensureAnalysisShape } from '../../../supabase/functions/cross-data-analyzer/analysis-utils';
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Virtuoso } from 'react-virtuoso';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
@@ -248,7 +248,20 @@ const CrossDataAnalyzer = ({ patientData }: CrossDataAnalyzerProps) => {
   const [storedResult, setResult] = useState<AnalysisResult | null>(null);
   const resultJob = useRef<string | null>(null);
   const displayedElements = Array.isArray(displayedJob?.result_payload?.elements) ? displayedJob.result_payload.elements : [];
-  const result = displayedJob && resultJob.current === displayedJob.id ? storedResult : displayedJob?.result_payload?.analysis ?? null;
+  const rawResult = displayedJob && resultJob.current === displayedJob.id ? storedResult : displayedJob?.result_payload?.analysis ?? null;
+  const result = useMemo(() => {
+    if (!rawResult) return null;
+    const links = rawResult.causalLinks ?? [];
+    const corrected = links.map(reconcileArchivedDirection);
+    const revised = new Set(corrected.filter((link, i) => link !== links[i]).map(link =>
+      buildPairHash(link.from, link.fromType, link.to, link.toType)));
+    if (!revised.size) return rawResult;
+    return { ...rawResult, causalLinks: corrected,
+      pairAssessments: rawResult.pairAssessments?.map(item => revised.has(item.pairHash)
+        ? { ...item, directions: undefined, headline: 'Contexte infectieux à vérifier',
+            explanation: 'Les liens affichés distinguent la susceptibilité infectieuse des observations de rechute concomitante.' }
+        : item) };
+  }, [rawResult]);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     resultJob.current = displayedJob?.id ?? null;
@@ -1174,13 +1187,16 @@ const CrossDataAnalyzer = ({ patientData }: CrossDataAnalyzerProps) => {
           {dangerLinks.length > 0 && (
             <section role="alert" className="space-y-2 rounded-md border-2 border-destructive bg-destructive/5 p-4">
               <h3 className="flex items-center gap-2 font-bold text-destructive"><AlertTriangle aria-hidden="true" /> Alertes de danger de l’analyse affichée</h3>
-              <ul className="space-y-2">{dangerLinks.map((link, index) => (
+              <ul className="space-y-2">{groupRiskPairs(dangerLinks).map((group, index) => (
                 <li key={index}>
-                  <strong>{clinicalDangerLabel(link)} · {frenchMedicalLabel(link.from)} → {frenchMedicalLabel(link.to)}</strong>
+                  <strong>{clinicalDangerLabel(group[0])} · {frenchMedicalLabel(group[0].from)} × {frenchMedicalLabel(group[0].to)}</strong>
+                  {group.map((link, detail) => <div key={detail} className="mt-2">
+                  <p className="text-sm font-medium">{relationPresentation(link).label}</p>
                   <p className="text-sm">{link.evidence}</p>
                   {link.contextLimitations?.map((limit, i) => <p key={i} className="text-sm">{limit}</p>)}
                   {clinicalSourceUrls([...(link.webSources ?? []), ...(link.evidenceQuotes ?? []).map(q => q.url)]).map((url, i) =>
                     <a key={url} className="mr-2 text-sm underline" href={url} target="_blank" rel="noreferrer">Source {i + 1}</a>)}
+                  </div>)}
                 </li>
               ))}</ul>
             </section>
@@ -1190,7 +1206,7 @@ const CrossDataAnalyzer = ({ patientData }: CrossDataAnalyzerProps) => {
               <p className="text-xs font-medium">Analyse enregistrée · {displayedElements.length} éléments</p>
               <p role="status">{displayedJob.progress_message}</p>
               {displayedJob.error_message && <p>{displayedJob.error_message}</p>}
-              <p className="text-xs text-muted-foreground">Recherche web spécialisée · chaque paire examinée dans les deux sens · alternatives recroisées avant la revue finale. Les propositions nécessitent une validation médicale.</p>
+              <p className="text-xs text-muted-foreground">Recherche web spécialisée · chaque paire examinée dans les deux sens. Les propositions nécessitent une validation médicale.</p>
               {result?.requiresReanalysis && <Button disabled={matrix.busy || Boolean(matrixActive)}
                 onClick={() => matrix.submit('matrix.start', displayedJob!.selection)}>
                 Réanalyser la sélection avec le moteur corrigé

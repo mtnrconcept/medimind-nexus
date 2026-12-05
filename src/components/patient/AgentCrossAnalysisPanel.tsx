@@ -122,7 +122,7 @@ function TherapeuticOption({ option, index, provisional }: { option: PlanOption;
         <p className="break-words whitespace-pre-line text-sm leading-relaxed text-muted-foreground">{option.rationale}</p>
         {option.changes.length > 0 && (
           <div className="space-y-2">
-            <h6 className="text-xs font-semibold">Éléments du schéma proposé</h6>
+            <h6 className="text-xs font-semibold">Actions à discuter</h6>
             <ul className="space-y-2">
               {option.changes.map((change, changeIndex) => (
                 <li key={`${changeIndex}-${change.target}`} className="min-w-0 space-y-2 rounded-lg border-l-2 border-primary/40 bg-muted/30 p-3">
@@ -200,7 +200,7 @@ export function AgentCrossAnalysisPanel({ review }: { review: AgentReview }) {
               ['Paires examinées', `${examined} / ${total}`],
               ['Paires avec recherche web', `${searched} / ${total}`],
               ['Paires incertaines', String(uncertain)],
-              ['Vérifications des alternatives', `${checkedCandidates} / ${candidates}`],
+              ['Vérifications des alternatives', candidates ? `${checkedCandidates} / ${candidates}` : 'Aucune alternative médicamenteuse évaluée'],
             ].map(([label, value]) => (
               <div key={label} className="min-w-0 rounded-lg bg-muted/40 px-3 py-2.5">
                 <dt className="text-[11px] leading-snug text-muted-foreground">{label}</dt>
@@ -216,16 +216,16 @@ export function AgentCrossAnalysisPanel({ review }: { review: AgentReview }) {
           </div>
           <p className="flex items-start gap-1.5 text-xs leading-relaxed text-muted-foreground">
             <Globe aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-            Une recherche sans lien établi ne prouve pas l’absence de risque. Les incertitudes restent visibles dans la revue.
+            Une paire réunit deux éléments et peut porter plusieurs relations, de niveaux de preuve différents. Les alertes regroupent les risques par paire. Une recherche sans lien établi ne prouve pas l’absence de risque. Les incertitudes restent visibles dans la revue.
           </p>
         </div>
 
         {plan ? (
           <div className="space-y-4 border-t pt-4">
             <div className="space-y-2">
-              <h5 className="text-sm font-semibold">Schéma thérapeutique à discuter</h5>
+              <h5 className="text-sm font-semibold">{candidates && completed ? 'Schéma thérapeutique à discuter' : candidates ? 'Alternatives en cours de vérification' : 'Vérifications et surveillance proposées'}</h5>
               {provisional && <p className="rounded-lg border border-amber-500/25 bg-amber-500/10 px-3 py-2 text-xs leading-relaxed text-amber-900 dark:text-amber-200">
-                <strong>Options provisoires.</strong> La couverture et la revue des alternatives doivent être terminées avant d’évaluer ces propositions.
+                <strong>Options provisoires.</strong> La revue globale reste à terminer.
               </p>}
               {plan.status === 'insufficient_context' && <p className="text-xs font-medium text-amber-800 dark:text-amber-200">Contexte clinique incomplet : les données manquantes doivent être précisées.</p>}
               {plan.status === 'no_change_supported' && <p className="text-xs font-medium text-muted-foreground">Aucune modification suffisamment étayée dans cette revue.</p>}

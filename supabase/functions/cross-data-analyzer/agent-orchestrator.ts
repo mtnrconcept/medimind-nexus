@@ -3,7 +3,7 @@ import type { AIWebSearchProvenance } from '../_shared/openai-web-search.ts';
 import { buildPairCandidates, ensureAnalysisShape, typedElementKey, type AnalysisResult, type PairAssessment, type PairCandidate, type SelectedElement } from './analysis-utils.ts';
 import { pendingPairs, type MatrixCells } from './matrix-progress.ts';
 import { RELATION_ENGINE_VERSION } from './relation-contract.ts';
-import { ASTRA_MODEL, REVIEW_MODEL, FAST_PAIR_MODEL, AGENT_VERSION, MEDICAL_WEB_DOMAINS, buildAgentPairFormat, AGENT_PLAN_FORMAT,
+import { ASTRA_MODEL, REVIEW_MODEL, FAST_PAIR_MODEL, AGENT_VERSION, MEDICAL_WEB_DOMAINS, buildAgentPairFormat, AGENT_PLAN_FORMAT, AGENT_FINAL_FORMAT, readReviewedCells,
   AGENT_PAIR_PROMPT, AGENT_PLAN_PROMPT, AGENT_FINAL_PROMPT, readAgentCells, readAgentPlan, verifiedAgentSources,
   type AgentSource, type AgentPlan, type AgentStage } from './agent-contract.ts';
 
@@ -109,7 +109,7 @@ export function buildAgentRequest(state: AgentMatrixState, step: AgentStep): { s
     options: { model: pairStep ? models.pairModel : models.reviewModel, forceModel: true,
       reasoningEffort: fastPairs ? 'none' : final && models.reviewModel === ASTRA_MODEL ? 'xhigh' : 'high',
       clinicalTask: fastPairs ? 'pair_relation_research' : final ? 'final_safety_review' : pairStep ? 'polypharmacy' : 'treatment_complex',
-      maxTokens: fastPairs ? 8_192 : 65_536, responseFormat: pairStep ? buildAgentPairFormat(step.pairs) : AGENT_PLAN_FORMAT,
+      maxTokens: fastPairs ? 8_192 : 65_536, responseFormat: pairStep ? buildAgentPairFormat(step.pairs) : final ? AGENT_FINAL_FORMAT : AGENT_PLAN_FORMAT,
       elementCount: state.elements.length + state.agent.candidates.length, hasExternalEvidence: state.agent.sourceRegistry.length > 0,
       ...(final ? {} : { webSearch: { allowedDomains: MEDICAL_WEB_DOMAINS, required: true,
         searchContextSize: fastPairs ? 'low' as const : 'high' as const, externalWebAccess: true,
@@ -201,6 +201,28 @@ export function applyAgentResult(state: AgentMatrixState, step: AgentStep, raw: 
     }
     state.analysis.agentReview!.plan = plan;
     if (step.kind === 'final') {
+      // Accepted final responses from earlier versions may contain only the plan.
+      const revisions = parsed.correctedCells ?? [];
+      if (!Array.isArray(revisions)) throw new Error('Corrections finales invalides.');
+      const pairs = buildPairCandidates(state.elements);
+      const updatedCells: MatrixCells = {};
+      const updatedAssessments = new Map<string, PairAssessment>();
+      for (const revision of revisions) {
+        const pair = pairs.find(p => p.pairHash === revision?.pairHash);
+        if (!pair || updatedAssessments.has(pair.pairHash)) throw new Error('Paire corrigée inconnue ou répétée.');
+        const prior = state.analysis.pairAssessments?.find(item => item.pairHash === pair.pairHash);
+        const urls = new Set([...(state.cells[pair.pairHash] || []).flatMap(link => link.webSources),
+          ...(prior?.directions || []).flatMap(direction => direction.sourceUrls)]);
+        const corrected = readReviewedCells([revision], [pair], available.filter(source => urls.has(source.url)));
+        const assessment = corrected.assessments[0];
+        if (!prior || !assessment || corrected.cells[pair.pairHash].length !== revision.links.length)
+          throw new Error('Correction finale incomplète ou sans source attribuable à la paire.');
+        updatedCells[pair.pairHash] = corrected.cells[pair.pairHash];
+        updatedAssessments.set(pair.pairHash, { ...assessment, searchVerification: prior.searchVerification });
+      }
+      Object.assign(state.cells, updatedCells);
+      state.analysis.pairAssessments = state.analysis.pairAssessments?.map(item => updatedAssessments.get(item.pairHash) ?? item);
+      state.analysis.causalLinks = Object.values(state.cells).flat();
       state.agent.stage = 'completed';
       state.analysis.summary = plan.summary;
       state.analysis.recommendations = plan.options.flatMap(o => o.requiredChecks);

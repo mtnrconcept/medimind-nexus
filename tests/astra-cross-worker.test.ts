@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { createClient } from '@supabase/supabase-js';
 import { handleMatrix } from '../supabase/functions/cross-data-analyzer/matrix-job.ts';
-import { buildAgentPairFormat, AGENT_PLAN_FORMAT, ASTRA_MODEL, REVIEW_MODEL } from '../supabase/functions/cross-data-analyzer/agent-contract.ts';
+import { buildAgentPairFormat, AGENT_FINAL_FORMAT, AGENT_PLAN_FORMAT, ASTRA_MODEL, REVIEW_MODEL } from '../supabase/functions/cross-data-analyzer/agent-contract.ts';
 import { createAgentState, type AgentMatrixState } from '../supabase/functions/cross-data-analyzer/agent-orchestrator.ts';
 import { buildPairCandidates, typedElementKey, type PairCandidate, type SelectedElement } from '../supabase/functions/cross-data-analyzer/analysis-utils.ts';
 import type { AgentPairPool } from '../supabase/functions/cross-data-analyzer/agent-pair-pool.ts';
@@ -463,7 +463,7 @@ test('fast sourced pairs and Sol high review finish autonomously with every dire
       assert.equal(request.reasoning, undefined);
       assert.equal(request.max_output_tokens, 8_192);
     }
-    assert.deepEqual(request.text.format, kind === 'pairs' ? buildAgentPairFormat(pairs) : AGENT_PLAN_FORMAT);
+    assert.deepEqual(request.text.format, kind === 'pairs' ? buildAgentPairFormat(pairs) : kind === 'final' ? AGENT_FINAL_FORMAT : AGENT_PLAN_FORMAT);
     assert.equal(request.tool_choice, kind === 'final' ? undefined : 'required');
     assert.equal(Boolean(request.tools?.length), kind !== 'final');
   }
