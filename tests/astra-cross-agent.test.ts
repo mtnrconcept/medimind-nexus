@@ -222,3 +222,23 @@ test('new review jobs use Sol high while historical jobs retain their saved Astr
   const previous = buildAgentRequest(legacy, { kind: 'plan', pairs: [] });
   assert.equal(previous.options.model, ASTRA_MODEL);
 });
+
+test('a cited disease pair distinguishes aggravation from a case observation and retains only traceable conflicts', () => {
+  const [pair] = buildPairCandidates(elements.filter(element => element.type === 'pathology'));
+  const cell = rawCell(pair);
+  const direction = cell.directions[0];
+  const otherSource = {title: 'Second test source', url: 'https://www.cdc.gov/example'};
+  const sources = [source, otherSource];
+  const parsed = (kind: string, predicate: string, basis: string, conflict = false) => {
+    const urls = (conflict ? sources : [source]).map(s => s.url);
+    const link = { fromKey: direction.fromKey, toKey: direction.toKey, relationKind: kind, clinicalPredicate: predicate,
+      predicateBasis: basis, evidence: 'Relation synthétique pour le test.', evidenceSupport: 'direct', sourceUrls: urls,
+      context: {condition: 'same', route: 'not_applicable', population: 'same'} };
+    const raw = {...cell, directions: [{...direction, verdict: 'cited_relation', conflictingEvidence: conflict, sourceUrls: urls}, cell.directions[1]], links: [link]};
+    return readAgentCells([raw], [pair], sources, 1).cells[pair.pairHash]?.[0];
+  };
+  assert.equal(parsed('disease_worsening', 'worsens', 'guideline')?.clinicalPredicate, 'worsens');
+  assert.equal(parsed('association', 'causes', 'case')?.clinicalPredicate, 'single_case');
+  assert.equal(parsed('association', 'causes', 'unknown')?.clinicalPredicate, undefined);
+  assert.equal(parsed('association', 'causes', 'study', true)?.evidenceSupport, 'contextual');
+});

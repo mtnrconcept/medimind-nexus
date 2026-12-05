@@ -1,8 +1,10 @@
-import { clinicalDangerLabel } from './crossDataDisplay';
+import { proposedTreatmentGraph, reviewedOptions } from './proposedTreatmentGraph';
+import type { AgentReview } from './AgentCrossAnalysisPanel';
+import { clinicalDangerLabel, matrixRelationWords } from './crossDataDisplay';
 import { RELATION_ENGINE_VERSION, relationPresentation, type RelationMetadata } from '../../../supabase/functions/cross-data-analyzer/relation-contract';
 import { useCallback, useState, useMemo, useEffect, useRef } from 'react';
 import {
-    buildAutomaticPathologyGraph,
+    buildAutomaticPathologyGraph, renalReferenceSources,
     canonicalGraphKey,
     collectCanonicalGraphEntities,
     graphEntityFromNode,
@@ -213,6 +215,7 @@ interface AnalysisResult {
     alternatives?: Alternative[];
     schemaComparison?: SchemaComparison;
     treatmentSchemas?: TreatmentSchema[];
+    agentReview?: AgentReview;
 }
 
 
@@ -236,7 +239,13 @@ interface PathologyGroup {
 
 function ClinicalEntityNode({ data }: NodeProps) {
     const kinds = (data.membershipKinds ?? []) as GraphMembershipKind[];
-    const origin = kinds.includes('manifestation') && kinds.includes('adverse_effect') ? 'Plusieurs origines possibles'
+    const renal = kinds.find(k => k.startsWith('renal_'));
+    const origin = renal === 'renal_local_form' ? 'Forme locale · hors traitement rénal systémique'
+        : renal === 'renal_route_unknown' ? 'Substance utilisée · voie à vérifier'
+        : renal === 'renal_systemic' ? 'Traitement systémique selon la forme clinique · repère pédiatrique'
+        : renal === 'renal_symptom' ? 'Signe rénal possible'
+        : kinds.includes('contextual_use') ? 'Usage décrit · indication à vérifier'
+        : kinds.includes('manifestation') && kinds.includes('adverse_effect') ? 'Plusieurs origines possibles'
         : kinds.includes('adverse_effect') ? 'Effet indésirable rapporté'
             : kinds.includes('manifestation') ? 'Manifestation décrite'
                 : kinds.includes('adjunctive_use') ? 'Usage complémentaire'
@@ -245,6 +254,7 @@ function ClinicalEntityNode({ data }: NodeProps) {
         <>
             <Handle type="target" position={Position.Top} />
             <div className="text-center break-words leading-snug">{String(data.label)}</div>
+            {renal && <a className="nodrag text-[10px] underline" target="_blank" rel="noreferrer" href={renal === 'renal_symptom' ? renalReferenceSources.symptom : renalReferenceSources.treatment}>{renal === 'renal_symptom' ? 'NIDDK' : 'KDIGO'}</a>}
             {origin && <div className="mt-1 text-center text-[10px] font-normal opacity-80">{origin}</div>}
             {Number(data.sharedGroupCount) > 1 && (
                 <div className="mt-1 rounded bg-violet-100 px-1 py-0.5 text-center text-[10px] font-medium text-violet-800">
@@ -574,6 +584,10 @@ export function RiskNetworkGraph({
     const [hiddenGroups, setHiddenGroups] = useState<Set<string>>(new Set());
 
     // === ÉTAT POUR LE SCHÉMA PROPOSÉ ===
+    const [optionId, setOptionId] = useState('');
+    const review = analysisResult?.agentReview;
+    const options = useMemo(() => reviewedOptions(review), [review]);
+    const option = options.find(o => o.id === optionId) ?? options[0];
     const [showProposedSchema, setShowProposedSchema] = useState(false);
     const [proposedNodes, setProposedNodes, onProposedNodesChangeOriginal] = useNodesState([]);
     const [proposedEdges, setProposedEdges, onProposedEdgesChange] = useEdgesState([]);
@@ -659,139 +673,18 @@ export function RiskNetworkGraph({
         return [...displayedLinks].sort((a, b) => getDangerScore(b) - getDangerScore(a));
     }, [displayedLinks, getDangerScore]);
 
-    // Générer le schéma proposé en appliquant les modifications
-    // Ce useEffect se déclenche à chaque changement de hiddenNodes pour refléter les nœuds actuellement visibles
+    // A scenario uses the reconciled final review, including the candidate checks.
     useEffect(() => {
-        // Ne regenerer le schéma proposé que si l'analyse ou les nœuds de base changent
-        // On utilise les IDs des nœuds pour éviter de réinitialiser à chaque mouvement (changement de position)
-        const visibleNodeIds = nodes.filter(n => !hiddenNodes.has(n.id) && n.data.type !== 'group').map(n => n.id).join(',');
-
-        // Copier les nœuds visibles
-        const visibleNodes = nodes.filter(n => !hiddenNodes.has(n.id) && (!n.parentId || !hiddenNodes.has(n.parentId)));
-
-        // Si pas de nœuds visibles ou pas d'edges, pas de schéma proposé
-        if (visibleNodes.length === 0 || edges.length === 0 || !analysisResult?.schemaComparison?.proposedChanges?.length) {
+        if (!option) {
+            setShowProposedSchema(false);
             setProposedNodes([]);
             setProposedEdges([]);
-            setShowProposedSchema(false);
             return;
         }
-
-        // Modifications optionnelles si elles existent
-        const changes = analysisResult?.schemaComparison?.proposedChanges || [];
-
-        // Pour le split canvas, on utilise les mêmes positions (pas d'offset)
-        // Les nœuds sont dans un ReactFlow séparé donc pas besoin de conteneur parent
-        let proposedNodesList = visibleNodes.map(n => ({
-            ...n,
-            id: `proposed-${n.id}`,
-            parentId: n.parentId ? `proposed-${n.parentId}` : undefined,
-            position: { ...n.position }, // Mêmes positions initiales
-            draggable: true,
-            selectable: true,
-            connectable: false,
-            data: {
-                ...n.data,
-                isProposedGhost: true,
-            },
-            style: {
-                ...n.style,
-                opacity: 0.9,
-            },
-        }));
-
-        // Appliquer les modifications (remplacements/suppressions)
-        changes.forEach(change => {
-            if (change.action === 'remove') {
-                proposedNodesList = proposedNodesList.filter(n =>
-                    !String(n.data.label).toLowerCase().includes(change.target.toLowerCase())
-                );
-            } else if (change.action === 'replace' && change.replacement) {
-                proposedNodesList = proposedNodesList.map(n => {
-                    if (String(n.data.label).toLowerCase().includes(change.target.toLowerCase())) {
-                        return {
-                            ...n,
-                            data: {
-                                ...n.data,
-                                label: `✓ ${change.replacement}`,
-                                isProposed: true,
-                                isProposedGhost: true,
-                                originalLabel: n.data.label,
-                            },
-                            style: {
-                                ...n.style,
-                                opacity: 1,
-                                border: '3px solid #10b981',
-                                boxShadow: '0 0 15px rgba(16, 185, 129, 0.4)',
-                                background: 'linear-gradient(135deg, #d1fae5 0%, #a7f3d0 100%)',
-                            },
-                        };
-                    }
-                    return n;
-                });
-            }
-        });
-
-        // Copier les edges correspondants AVEC leurs couleurs et données originales
-        // Debug: Log pour comprendre le problème
-        console.log('[ProposedSchema] Génération edges:', {
-            nodesCount: proposedNodesList.length,
-            edgesCount: edges.length,
-            nodeIds: proposedNodesList.map(n => n.id).slice(0, 5),
-            edgeSourceTargets: edges.slice(0, 5).map(e => ({ source: e.source, target: e.target }))
-        });
-
-        const newEdges = edges
-            .filter(e => {
-                // Les IDs des edges originaux utilisent les IDs originaux des nœuds
-                // Les proposedNodes ont des IDs préfixés avec 'proposed-'
-                const expectedSourceId = `proposed-${e.source}`;
-                const expectedTargetId = `proposed-${e.target}`;
-                const sourceExists = proposedNodesList.some(n => n.id === expectedSourceId);
-                const targetExists = proposedNodesList.some(n => n.id === expectedTargetId);
-
-                if (!sourceExists || !targetExists) {
-                    // Debug détaillé si filtré
-                    console.log('[ProposedSchema] Edge filtré:', {
-                        edgeId: e.id,
-                        source: e.source,
-                        target: e.target,
-                        expectedSourceId,
-                        expectedTargetId,
-                        sourceExists,
-                        targetExists
-                    });
-                }
-                return sourceExists && targetExists;
-            })
-            .map(e => {
-                // Trouver le lien original pour cette edge
-                const originalLink = edgeLinkMap[e.id] || (e.data as MedicalEdgeData)?.link;
-
-                return {
-                    ...e,
-                    id: `proposed-${e.id}`,
-                    source: `proposed-${e.source}`,
-                    target: `proposed-${e.target}`,
-                    selectable: true,
-                    focusable: true,
-                    data: {
-                        ...e.data,
-                        link: originalLink,
-                        isProposed: true,
-                    },
-                    // Conserver le style original
-                    style: {
-                        ...e.style,
-                        opacity: 0.9,
-                    },
-                };
-            });
-
-        console.log('[ProposedSchema] Edges générées:', newEdges.length);
-        setProposedNodes(proposedNodesList);
-        setProposedEdges(newEdges);
-    }, [analysisResult, nodes, edges, hiddenNodes, edgeLinkMap, setProposedNodes, setProposedEdges]);
+        const scenario = proposedTreatmentGraph(option, analysisSnapshot?.elements ?? collectCanonicalGraphEntities(nodes));
+        setProposedNodes(scenario.nodes);
+        setProposedEdges(scenario.edges);
+    }, [option, analysisSnapshot?.elements, nodes, setProposedNodes, setProposedEdges]);
 
     // Toggle une carte
     const toggleLinkExpand = (linkId: string) => {
@@ -851,7 +744,7 @@ export function RiskNetworkGraph({
             ...(externalMedications || medications).filter(item => selectedMedicationIds?.includes(item.id)).map(item => ({ ...item, type: 'medication' as const })),
         ];
         const signature = JSON.stringify([useSnapshot ? analysisSnapshot.jobId : null,
-            selection.map(item => [item.type, item.id, item.name, item.severity])]);
+            selection.map(item => [item.type, item.id, item.name, item.severity, item.atcCode ?? item.atc_code, item.substance])]);
         if (externalSelectionKey.current === signature) return;
         externalSelectionKey.current = signature;
         const selectedByKey = new Map(selection.map(item => [canonicalGraphKey(item), item]));
@@ -863,7 +756,7 @@ export function RiskNetworkGraph({
             const retained = (replacingSnapshot ? [] : previous).filter(node => !node.data.fromExternalSelection || wanted.has(String(node.data.canonicalId))).map(node => {
                 const item = selectedByKey.get(String(node.data.canonicalId));
                 return item ? { ...node, data: { ...node.data, label: item.name, entityId: item.id,
-                    severity: item.severity, fromExternalSelection: true } } : node;
+                    severity: item.severity, atcCode: item.atcCode ?? item.atc_code, substance: item.substance, fromExternalSelection: true } } : node;
             });
             const present = new Set(collectCanonicalGraphEntities(retained).map(canonicalGraphKey));
             const added = [...selectedByKey.values()].filter(item => !present.has(canonicalGraphKey(item))).map((item, index): Node => {
@@ -872,7 +765,7 @@ export function RiskNetworkGraph({
                 return {
                     id: `clinical:${encodeURIComponent(canonicalId)}:unassigned`, type: 'clinicalEntity',
                     position: { x: 60 + (index % 4) * 240, y: 80 + Math.floor(index / 4) * 120 },
-                    data: { label: item.name, type: item.type, entityId: item.id, canonicalId, severity: item.severity, fromExternalSelection: true },
+                    data: { label: item.name, type: item.type, entityId: item.id, canonicalId, severity: item.severity, atcCode: item.atcCode ?? item.atc_code, substance: item.substance, fromExternalSelection: true },
                     style: { background: colors.bg, border: `2px solid ${colors.border}`, color: colors.text,
                         borderRadius: 12, padding: '12px 14px', width: 210, fontSize: 12, fontWeight: 500 },
                 };
@@ -893,11 +786,11 @@ export function RiskNetworkGraph({
         const projected = projectClinicalGraphLinks(links, nodes, hiddenNodes);
         const mapped: Record<string, CausalLink> = {};
         const currentEdges: Edge[] = projected.map(({ id, source, target, canonicalLinkId, link }) => {
-            const display = relationPresentation(link);
+
             const danger = Boolean(clinicalDangerLabel(link));
             const color = danger ? '#dc2626' : hasRiskSignal(link) ? '#b45309' : '#64748b';
             mapped[id] = link;
-            return { id, source, target, type: 'smoothstep', animated: false, label: clinicalDangerLabel(link) ?? display.label,
+            return { id, source, target, type: 'smoothstep', animated: false, label: [clinicalDangerLabel(link), matrixRelationWords(link).active].filter(Boolean).join(' · '),
                 style: { stroke: color, strokeWidth: danger ? 3 : 2, strokeDasharray: link.evidenceSupport === 'direct' ? undefined : '5 4' },
                 markerEnd: link.evidenceSupport !== 'direct' || ['association', 'coadministration'].includes(link.relationKind || '')
                     ? undefined : { type: MarkerType.ArrowClosed, color },
@@ -1828,15 +1721,30 @@ export function RiskNetworkGraph({
                             </Button>
 
                             {/* Score en temps réel */}
-                            {displayedLinks.length > 0 && (
+                            {(displayedLinks.length > 0 || review) && (
                                 <div className="mt-3 p-2 bg-gradient-to-r from-gray-50 to-gray-100 dark:from-gray-800 dark:to-gray-900 rounded-lg border">
                                     <p className="text-xs font-medium mb-2">Relations à examiner</p>
                                     <div className="flex gap-1 text-[10px]">
-                                        <Badge variant="outline" className="text-red-600 border-red-300">{liveStats.redLinks} risque(s) élevé(s)</Badge>
+                                        <Badge variant="outline" className="text-red-600 border-red-300">{liveStats.redLinks} danger(s) élevé(s)</Badge>
                                         <Badge variant="outline" className="text-amber-700 border-amber-300">{liveStats.orangeLinks} prudence(s)</Badge>
                                     </div>
                                     <p className="mt-1 text-[10px] text-muted-foreground">Les copies ne multiplient pas les alertes. Aucun score clinique n’est déduit du nombre de liens.</p>
 
+                                    {!review && liveStats.redLinks > 0 && <p className="text-xs">Schéma proposé : relancer l’analyse pour examiner les alternatives avec les sources actuelles.</p>}
+                                    {review && !option && <div className="mt-2 text-xs"><strong>Schéma proposé</strong>
+                                        <p>{review.stage !== 'completed' ? 'Disponible après la revue des alternatives.' :
+                                            review.plan?.summary || 'Les données disponibles ne permettent pas de proposer une modification étayée.'}</p>
+                                        {review.plan?.missingData?.length ? <p>À vérifier : {review.plan.missingData.join(' · ')}</p> : null}</div>}
+                                    {options.length > 1 && <label className="text-xs">Option à comparer
+                                        <select value={option?.id} onChange={event => setOptionId(event.target.value)}>
+                                            {options.map(o => <option key={o.id} value={o.id}>{o.title}</option>)}</select>
+                                    </label>}
+                                    {showProposedSchema && option && <div className="mt-2 space-y-1 text-xs">
+                                        <p><strong>Bénéfice attendu</strong> · {option.expectedBenefits.join(' · ') || 'Non établi'}</p>
+                                        <p><strong>Risques résiduels</strong> · {option.residualRisks.join(' · ') || 'À vérifier'}</p>
+                                        <p><strong>Vérifications et surveillance</strong> · {[...option.requiredChecks, ...option.monitoring].join(' · ') || 'À préciser'}</p>
+                                        {clinicalSourceUrls([...option.sourceUrls, ...option.changes.flatMap(c => c.sourceUrls)]).map((url,i) => <a key={url} href={url} target="_blank" rel="noreferrer" className="mr-1 underline">Source {i+1}</a>)}
+                                    </div>}
                                     {/* Toggle schéma proposé */}
                                     {proposedNodes.length > 0 && (
                                         <Button
@@ -2008,7 +1916,7 @@ export function RiskNetworkGraph({
                                         <span className="text-sm font-bold text-gray-700 dark:text-gray-300">
                                             📋 Schéma Actuel
                                         </span>
-                                        <Badge variant="outline" className="ml-2">Non calculé</Badge>
+                                        <Badge variant="outline" className="ml-2">Sélection analysée</Badge>
                                     </div>
                                     <ReactFlow
                                         nodeTypes={clinicalNodeTypes}
@@ -2045,10 +1953,10 @@ export function RiskNetworkGraph({
                                 <div className="w-1/2 h-full relative bg-green-50/30 dark:bg-green-950/20">
                                     <div className="absolute top-2 left-2 z-10 bg-green-100 dark:bg-green-900/50 px-3 py-1 rounded-lg shadow border border-green-400">
                                         <span className="text-sm font-bold text-green-700 dark:text-green-300">
-                                            ✨ Schéma Proposé
+                                            Schéma proposé
                                         </span>
                                         <Badge className="ml-2 bg-green-500">
-                                            Non calculé
+                                            À valider par le prescripteur
                                         </Badge>
                                     </div>
                                     <ReactFlow
@@ -2062,15 +1970,6 @@ export function RiskNetworkGraph({
                                         elementsSelectable={true}
                                         panOnDrag={true}
                                         panOnScroll={true}
-                                        onEdgeClick={(_, edge) => {
-                                            // Récupérer le lien original (sans le préfixe 'proposed-')
-                                            const originalEdgeId = edge.id.replace('proposed-', '');
-                                            const link = edgeLinkMap[originalEdgeId] || (edge.data as MedicalEdgeData)?.link;
-                                            if (link) {
-                                                setHoveredLink(link);
-                                                setShowLinkDetails(true);
-                                            }
-                                        }}
                                         fitView
                                         attributionPosition="bottom-right"
                                         className="bg-transparent"

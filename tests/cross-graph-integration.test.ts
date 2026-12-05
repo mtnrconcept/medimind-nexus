@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import ts from 'typescript';
+import * as proposal from '../src/components/patient/proposedTreatmentGraph.ts';
 import * as grouping from '../src/components/patient/crossGraphGroups.ts';
 import * as contract from '../supabase/functions/cross-data-analyzer/relation-contract.ts';
 import * as display from '../src/components/patient/crossDataDisplay.ts';
@@ -83,6 +84,7 @@ function mountGraph(initialProps: Record<string, unknown>, options: {
         useNodesState: flowState, useEdgesState: flowState, MarkerType: { ArrowClosed: 'arrow' },
         BackgroundVariant: { Dots: 'dots' }, Position: { Top: 'top', Bottom: 'bottom' } };
       if (name.endsWith('.css')) return {};
+      if (name === './proposedTreatmentGraph') return proposal;
       if (name === './crossGraphGroups') return grouping;
       if (name === './crossDataDisplay') return display;
       if (name.endsWith('/relation-contract')) return contract;
@@ -215,7 +217,7 @@ test('a reverse direction with insufficient evidence never inherits the document
   ];
   const matrix = mountGraph(matrixFixture([matrixLink('Effet A vers B.', 'increase_effect')], directions), { component: 'RelationshipMatrix' });
   let tree = await matrix.flush();
-  assert.match(textContent(matrixCell(tree, 0, 1)), /Interaction rapportée/);
+  assert.match(textContent(matrixCell(tree, 0, 1)), /Peut augmenter l’effet de/);
   const reverse = matrixCell(tree, 1, 0);
   assert.match(textContent(reverse), /Preuves insuffisantes/);
   assert.doesNotMatch(textContent(reverse), /Interaction rapportée|Résumé non orienté/);
@@ -453,4 +455,61 @@ test('a severe contextual mechanism takes priority in its own matrix cell and op
   (descendants(cell).find(item => item.type === 'button')!.props.onClick as () => void)();
   tree = await matrix.flush();
   assert.ok(descendants(tree).some(item => item.props['aria-pressed'] === true && textContent(item).includes('Danger élevé')));
+});
+
+test('a disease manifestation reads from either axis without inventing a second causal claim', async () => {
+  const elements = [{name:'Varicelle', type:'pathology'}, {name:'Éruption', type:'symptom'}];
+  const link = {...matrixLink('Manifestation décrite.', 'unknown'), from:'Varicelle', fromType:'pathology',
+    to:'Éruption', toType:'symptom', relationKind:'manifestation', contextLimitations:[]};
+  const fixture = {...matrixFixture([]), snapshot:{elements, cells:{pair:[link]}}};
+  const matrix = mountGraph(fixture, {component:'RelationshipMatrix'});
+  const tree = await matrix.flush();
+  assert.match(textContent(matrixCell(tree, 0, 1)), /Peut se manifester par/);
+  assert.match(textContent(matrixCell(tree, 1, 0)), /Peut être un symptôme de/);
+  assert.doesNotMatch(textContent(matrixCell(tree, 0, 1)), /Effet non déterminé/);
+});
+
+test('IV indication keeps its clinical conditions and requires the corresponding guideline', () => {
+  const link = { ...matrixLink('Indication ciblée.', 'unknown'), relationKind:'indication' as const,
+    validationVersion:contract.RELATION_ENGINE_VERSION, evidenceSupport:'direct' as const, citationVerification:'provider_trace' as const,
+    interactionEffect:'unknown' as const, from:'ACICLOVIR ACCORD solution pour perfusion', to:'Varicella (VZV) infection',
+    webSources:['https://www.cdc.gov/chickenpox/hcp/clinical-guidance/index.html'] };
+  assert.match(display.matrixRelationWords(link).active, /^Traite la varicelle si/);
+  assert.doesNotMatch(display.matrixRelationWords({...link, from:'Aciclovir crème'}).active, /^Traite/);
+  assert.doesNotMatch(display.matrixRelationWords({...link, webSources:[]}).active, /^Traite/);
+  assert.equal(display.matrixRelationWords({...link, relationKind:'association'}).passive, null);
+});
+
+test('the comparison button opens a separately reviewed scenario and preserves the original graph', async () => {
+  const sourceUrls = ['https://www.ema.europa.eu/'];
+  const elements = [{ name: 'Traitement A', type: 'medication' }, { name: 'Traitement B', type: 'medication' }];
+  const review = {
+    stage: 'completed', model: 'fixture',
+    coverage: { totalPairs: 1, reviewedPairs: 1, webSearchedPairs: 1, candidatePairs: 2, reviewedCandidatePairs: 2 },
+    plan: { status: 'review_required', options: [{
+      id: 'one', title: 'Option de test', expectedBenefits: ['Bénéfice à vérifier'], residualRisks: ['Danger résiduel'],
+      requiredChecks: [], monitoring: [], sourceUrls,
+      changes: [{ action: 'discuss_replace', target: 'Traitement A', replacement: 'Produit C', sourceUrls }],
+    }] },
+  };
+  const analysis = { warnings: [], pairAssessments: [{}], agentReview: review,
+    causalLinks: [{ ...matrixLink('Danger synthétique documenté.', 'increase_toxicity'), dangerLevel: 'high' }] };
+  const graph = mountGraph({ externalPathologies: [], externalMedications: [], externalSymptoms: [], externalTreatments: [],
+    selectedPathologyIds: [], selectedMedicationIds: ['a', 'b'], selectedSymptomIds: [], selectedTreatmentIds: [],
+    analysisSnapshot: { jobId: 'reviewed', elements, selection: { medicationIds: ['a', 'b'] } },
+    analysisResultFromParent: analysis, onAnalyzeWithOpenAI: async () => {} });
+  let tree = await graph.flush();
+  const toggle = descendants(tree).find(item => item.type === 'Button' && /Voir schéma proposé/i.test(textContent(item)));
+  assert.ok(toggle);
+  (toggle.props.onClick as () => void)();
+  tree = await graph.flush();
+  const [original, alternative, extra] = descendants(tree).filter(item => item.type === 'ReactFlow');
+  assert.ok(original && alternative && !extra);
+  assert.doesNotMatch(JSON.stringify(original.props.nodes), /Produit C/);
+  assert.match(JSON.stringify(alternative.props.nodes), /Produit C/);
+  assert.match(textContent(tree), /Danger résiduel/);
+  graph.update({ analysisResultFromParent: { ...analysis, agentReview: { ...review, stage: 'candidate_pairs' } } });
+  tree = await graph.flush();
+  assert.equal(descendants(tree).filter(item => item.type === 'ReactFlow').length, 1);
+  assert.doesNotMatch(textContent(tree), /Voir schéma proposé/i);
 });
