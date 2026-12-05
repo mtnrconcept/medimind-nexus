@@ -119,6 +119,9 @@ export const AIProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                 '### INSTRUCTION:',
                 'Tu es un automate de traitement de données médicales.',
                 `TACHE: ${regEntry?.instruction || 'Extraire les données demandées.'}`,
+                ...(functionName === 'deep-research-graph' && body.connection_mode === 'existing' ? [
+                    'Recherche uniquement les relations du concept topic avec les existing_nodes fournis. Retourne uniquement le nœud central avec son id existant, sans nouveau concept. Utilise les id exacts des existing_nodes pour les arêtes. Une absence de lien retourné ne prouve pas une absence de relation. Toutes les relations restent unverified sans consultation des sources.',
+                ] : []),
                 '',
                 '### CONTRAINTE CRITIQUE:',
                 'Réponds UNIQUEMENT avec l\'objet JSON. Ne copie pas les instructions dans la réponse.',

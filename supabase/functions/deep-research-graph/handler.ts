@@ -72,6 +72,8 @@ function parseInput(value: unknown): ResearchInput | undefined {
         || typeof maxDepth !== 'number' || !Number.isInteger(maxDepth) || maxDepth < 1 || maxDepth > 4
         || (input.medication !== undefined && !validMedication(input.medication))
         || (input.topic_type !== undefined && (typeof input.topic_type !== 'string' || !GRAPH_NODE_TYPES.includes(input.topic_type.toUpperCase())))
+        || (input.connection_mode !== undefined && input.connection_mode !== 'existing')
+        || (input.connection_mode === 'existing' && (paths.length > 1 || paths.length === 1 && paths[0].trim() !== input.topic.trim()))
         || ['include_pubmed', 'include_fda', 'include_web', 'streaming'].some(key => input[key] !== undefined && typeof input[key] !== 'boolean')) return;
     const existingNodes: ExistingNode[] = context.flatMap(value => {
         if (!value || typeof value !== 'object' || !validTerm(value.name) || !validTerm(value.node_type)) return [];
@@ -86,7 +88,8 @@ function parseInput(value: unknown): ResearchInput | undefined {
             : typeof input.medication === 'string' && input.medication.trim().toLowerCase() === input.topic.trim().toLowerCase() ? 'DRUG' : 'PATHOLOGY',
         medication: typeof input.medication === 'string' ? input.medication.trim() : undefined,
         includePubmed: input.include_pubmed !== false, includeFda: input.include_fda !== false, includeWeb: input.include_web !== false,
-        maxNodes: Math.max(pathologies.length, Math.min(maxNodes, 150)), maxDepth,
+        maxNodes: input.connection_mode === 'existing' ? 1 : Math.max(pathologies.length, Math.min(maxNodes, 150)), maxDepth,
+        ...(input.connection_mode === 'existing' ? { connectionMode: 'existing' as const } : {}),
         streaming: input.streaming === true, existingNodes };
 }
 
@@ -110,6 +113,7 @@ export const GRAPH_SYSTEM_PROMPT = [
     'Distingue le gène de sa protéine, une molécule de sa formulation et un mécanisme de la maladie. Utilise des noms canoniques et des alias explicites, sans inventer d’identifiant ontologique.',
     'Inclue les liens rares, modestes, indirects ou précliniques s’ils sont référencés, en précisant le contexte et les limites. Fréquence, importance clinique et solidité de preuve sont des dimensions différentes.',
     'Un lien indirect doit passer par ses véritables intermédiaires. Construis des arêtes entre concepts périphériques ; ne rattache pas artificiellement chaque nœud au centre.',
+    'Si connection_mode vaut existing, cherche uniquement les relations du concept central avec chacun des existing_nodes fournis. N’ajoute aucun autre concept. Ne crée pas de relation entre deux autres existing_nodes. max_nodes vaut 1 pour le centre retourné, mais ne limite pas le nombre de relations avec les concepts déjà affichés. Cherche les associations, interactions et hypothèses documentées sans forcer un lien avec chaque concept ni présenter une absence de résultat comme une preuve d’absence.',
     'Chaque arête orientée exprime une relation précise : HAS_SUBTYPE, AFFECTS, PART_OF, EXPRESSED_IN, ENCODES, CAUSES, MANIFESTATION_OF, TREATS, PREVENTS_RELAPSE, REDUCES, INCREASES_RISK, SIDE_EFFECT, INTERACTS_WITH, INHIBITS, ACTIVATES, DIAGNOSED_BY, MONITORED_BY, MEASURED_BY, BIOMARKER_OF, ASSOCIATED_WITH, STUDIED_FOR, REPORTED_WITH, CONTRAINDICATED_IF, etc.',
     'Ne confonds pas un concept parent et une cause, une association et une causalité, une absence de preuve et une preuve d’absence, une diminution de protéinurie et une amélioration prouvée de survie rénale.',
     'Les existing_nodes sont des concepts déjà affichés, sans preuve implicite. Référence leurs id exacts (ou leur nom exact si aucun id). Ajoute seulement de nouveaux concepts et les relations à enrichir ; ne duplique pas ceux déjà affichés.',
@@ -146,6 +150,7 @@ async function research(input: ResearchInput, services: ResearchServices, send: 
             topic: input.topic, research_date: new Date().toISOString().slice(0, 10),
             central_nodes: centralNodes(input).map(node => ({ id: node.id, label: node.label, node_type: node.node_type })),
             pathologies: input.pathologies, medication: input.medication, max_nodes: input.maxNodes, max_depth: input.maxDepth,
+            connection_mode: input.connectionMode,
             semantic_families: GRAPH_FAMILIES, existing_nodes: input.existingNodes, local_matches: localMatches(local),
             drug_interactions: local.interactions, source_statuses: statuses, knowledge_scope: 'general',
         }), {
@@ -174,6 +179,7 @@ async function research(input: ResearchInput, services: ResearchServices, send: 
             try {
                 const review = await services.callAI(GRAPH_SYSTEM_PROMPT, JSON.stringify({
                     topic: input.topic, pathologies: input.pathologies, max_nodes: input.maxNodes, max_depth: input.maxDepth,
+                    connection_mode: input.connectionMode,
                     central_nodes: centralNodes(input), existing_nodes: input.existingNodes, semantic_families: GRAPH_FAMILIES,
                     source_statuses: statuses, candidate_graph: JSON.parse(raw), knowledge_scope: 'general',
                 }), {

@@ -59,6 +59,16 @@ Le mode Cloud utilise le transport durable existant (`ai-tool-jobs`). Détacher 
 
 ## Sauvegardes et compatibilité
 
+### Concepts ajoutés manuellement
+
+Le bouton « Ajouter un nœud » accepte un nom de 1 à 200 caractères et un type explicite. Un concept existant du même genre est réutilisé par son nom ou un alias non ambigu ; un gène et sa protéine restent distincts. L’ajout crée un concept isolé, avec `properties.manual_concept`, sans diagnostic ni relation implicite. Le formulaire ouvre les filtres pour rendre ce concept visible, y compris sans chemin vers le centre.
+
+La recherche automatique fige les autres nœuds, y compris ceux masqués, en groupes successifs de 100. Le graphe est limité à 1 000 cibles pour cette action ; aucune recherche récursive n’est lancée. Le mode serveur `connection_mode: existing` accepte uniquement les relations entre le concept demandé et ces cibles, sans nouveau concept ni relation entre deux autres cibles. Le modèle local reste non vérifié ; un filtre côté client impose également les extrémités attendues. Un nom n’est jamais une preuve et aucun lien n’est créé pour attacher artificiellement un concept.
+
+Une erreur conserve le concept et les groupes déjà reçus. « Réessayer » reprend au groupe interrompu dans la session courante. Les concepts et relations reçus sont inclus dans la sauvegarde habituelle du graphe ; la file des recherches encore à exécuter reste en mémoire et n’est pas une tâche globale persistante. Une recherche sans résultat ne prouve pas l’absence de relation.
+
+Cette extension nécessite la publication de `deep-research-graph` (contrat et handler), puis du frontend. Aucune migration. Les tests couvrent les concepts isolés, les identités, les cibles figées, les relations étrangères et une session navigateur avec une erreur simulée suivie d’une reprise. Les essais utilisent des données synthétiques et n’évaluent pas une génération IA réelle.
+
 Les sauvegardes utilisent toujours `saved_graphs.graph_data` et `view_state`. Les filtres, le centre, le mode de rendu et les métadonnées de recherche sont enregistrés. Les anciennes structures `knowledge_graph`, `nodes/edges` et les noms de champs d’arêtes API/DB sont pris en charge. Les coordonnées manuelles des anciennes dispositions ne remplacent pas la nouvelle disposition sémantique.
 
 Un changement de sujet réinitialise l’identité du document : il ne réutilise pas l’ID du graphe précédemment chargé. Les anciennes réponses réseau ne peuvent pas remplacer le nouveau sujet. La lecture et la sauvegarde restent limitées à l’utilisateur authentifié, avec les politiques RLS déjà présentes.

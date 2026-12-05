@@ -22,6 +22,26 @@ function services(graph: Record<string, unknown>): ResearchServices {
   };
 }
 
+test('manual connection mode only returns cited focus-to-existing links and never grows a new graph', async () => {
+  const graph = { nodes: [node('manual', 'NPHS1', 'GENE'), node('foreign', 'Autre concept', 'DRUG')],
+    edges: [link('manual', 'root'), link('manual', 'protein', 'ENCODES'), link('foreign', 'root', 'TREATS'), link('root', 'protein')] };
+  const data = await (await handleResearchRequest(request({ topic: 'NPHS1', topic_type: 'GENE', connection_mode: 'existing',
+    existing_nodes: [ { id: 'manual', name: 'NPHS1', node_type: 'GENE' },
+      { id: 'root', name: 'Sujet', node_type: 'PATHOLOGY' }, { id: 'protein', name: 'Néphrine', node_type: 'PROTEIN' } ],
+  }), services(graph))).json();
+  assert.deepEqual(data.nodes.map((n: { id: string }) => n.id), ['manual']);
+  assert.deepEqual(data.edges.map((e: { source_id: string; target_id: string }) => [e.source_id, e.target_id]), [['manual', 'root'], ['manual', 'protein']]);
+  assert.ok(data.edges.every((e: { evidence: { sources: { url: string }[] } }) => e.evidence.sources[0].url === sourceUrl));
+});
+
+test('invalid connection modes and unrelated centres are rejected before paid research', async () => {
+  const deps = services({});
+  deps.callAI = async () => { assert.fail('Invalid request reached provider'); };
+  for (const extra of [ { connection_mode: 'anything' }, { connection_mode: 'existing', pathologies: ['Autre maladie'] } ]) {
+    assert.equal((await handleResearchRequest(request(extra), deps)).status, 400);
+  }
+});
+
 test('a source failure leaves disease centres and inspectable matches, never artificial evidence nodes or clinical edges', async () => {
   const deps = services({});
   deps.readTable = async table => table.table === 'medications'

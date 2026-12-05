@@ -7,6 +7,7 @@ import { GRAPH_FAMILIES, getConnectedPath, getGraphDistances, normalizeKnowledge
 import type { Point3 } from '@/lib/knowledgeGraph/layout';
 import { buildSemanticLayout, semanticLevels, SEMANTIC_LEVELS, type SemanticLevel } from '@/lib/knowledgeGraph/semanticLevels';
 import type { ResearchGraphData } from '@/lib/knowledgeGraph/researchStream';
+import { MANUAL_NODE_TYPES, MANUAL_BATCH_SIZE, MAX_MANUAL_TARGETS, type ManualNodeInput } from '@/lib/knowledgeGraph/manualNode';
 import type { CameraCommand } from './KnowledgeGraphScene';
 import './knowledge-graph.css';
 
@@ -33,6 +34,7 @@ export interface KnowledgeGraphExplorerProps {
   onRetry?: () => void;
   onExpandNode?: (node: RingNode) => void;
   onDeepAnalysis?: () => void;
+  onAddNode?: (input: ManualNodeInput) => string;
   onClose?: () => void;
   onSave?: (state: KnowledgeGraphViewState) => void;
   onLoad?: () => void;
@@ -129,7 +131,7 @@ function EvidenceDetails({ edge }: { edge: KnowledgeEdge }) {
 
 /** Pure explorer: selecting or filtering never invokes a model or reads a patient record. */
 export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances', isLoading = false, progressMessage,
-  error, onRetry, onExpandNode, onDeepAnalysis, onClose, onSave, onLoad, initialViewState }: KnowledgeGraphExplorerProps) {
+  error, onRetry, onExpandNode, onDeepAnalysis, onAddNode, onClose, onSave, onLoad, initialViewState }: KnowledgeGraphExplorerProps) {
   const graph = useMemo(() => normalizeKnowledgeGraph(data), [data]);
   const [view] = useState(() => readViewState(initialViewState));
   const [webglSupported] = useState(supportsWebGL);
@@ -151,9 +153,14 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
   const [searchIndex, setSearchIndex] = useState(0);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [showIndex, setShowIndex] = useState(false);
+  const [showAddNode, setShowAddNode] = useState(false);
+  const [manualName, setManualName] = useState('');
+  const [manualType, setManualType] = useState('MOLECULE');
+  const [manualError, setManualError] = useState('');
   const [command, setCommand] = useState<CameraCommand>({ type: 'fit', sequence: 0 });
   const details = useRef<HTMLDivElement>(null);
   const searchId = useId();
+  const addNodeId = useId();
   const rootId = graph.nodes.some(node => node.id === centerId) ? centerId : defaultCenter;
   const center = graph.nodes.find(node => node.id === rootId);
   const lookup = useMemo(() => new Map(graph.nodes.map(node => [node.id, node])), [graph]);
@@ -233,6 +240,8 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
             <span>{node.name}<small>{familyConfig(node.family).label} · {node.node_type}</small></span><ArrowRight size={14} /></button>) : <p>Aucun nœud trouvé dans ce graphe.</p>}
         </div>}
       </div>
+      {onAddNode && <button className="kg-secondary-button kg-add-node-button" aria-label="Ajouter un nœud" aria-expanded={showAddNode} disabled={isLoading}
+        onClick={() => { setShowAddNode(value => !value); setSidebarOpen(true); setManualError(''); }}><Plus size={18} /><span>Ajouter un nœud</span></button>}
       {onDeepAnalysis && <button className="kg-analysis-button" aria-label="Analyse approfondie" disabled={isLoading || !graph.nodes.length} onClick={onDeepAnalysis}>
         {isLoading ? <Loader2 size={18} className="kg-spin" /> : <Sparkles size={18} />}<span>Analyse approfondie</span>
       </button>}
@@ -261,6 +270,22 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
       </section>
       <aside className={`kg-sidebar ${sidebarOpen ? 'is-open' : ''}`} aria-label="Explorer le graphe">
         <div className="kg-sidebar-title"><Layers3 size={20} /><h2>Explorer le graphe</h2><button className="kg-icon-button kg-mobile-close" aria-label="Fermer les filtres" onClick={() => setSidebarOpen(false)}><X size={18} /></button></div>
+        {showAddNode && onAddNode && <form className="kg-manual-node-form" aria-label="Ajouter un concept" onSubmit={event => {
+          event.preventDefault(); if (isLoading) return;
+          try {
+            const id = onAddNode({ name: manualName, nodeType: manualType });
+            resetFilters(); selectNode(id); setManualName(''); setManualError(''); setShowAddNode(false);
+          } catch (cause) { setManualError(cause instanceof Error ? cause.message : 'Le concept n’a pas pu être ajouté.'); }
+        }}>
+          <h3>Orienter la recherche</h3>
+          <label htmlFor={`${addNodeId}-name`}>Nom du concept</label><input id={`${addNodeId}-name`} required maxLength={200} autoFocus value={manualName} disabled={isLoading} onChange={event => setManualName(event.target.value)} placeholder="Ex. : néphrine" />
+          <label htmlFor={`${addNodeId}-type`}>Type de concept</label><select id={`${addNodeId}-type`} value={manualType} disabled={isLoading} onChange={event => setManualType(event.target.value)}>{MANUAL_NODE_TYPES.map(([type, label]) => <option key={type} value={type}>{label}</option>)}</select>
+          <p>Les liens seront recherchés automatiquement avec les {graph.nodes.length} concepts du graphe, y compris ceux masqués par les filtres. Les sources et les incertitudes resteront consultables.</p>
+          <p className="kg-muted">{Math.ceil(graph.nodes.length / MANUAL_BATCH_SIZE)} groupe(s) de recherche au maximum. Cette action utilise l’IA et peut consommer des crédits. Un concept déjà présent sera réutilisé.</p>
+          {graph.nodes.length > MAX_MANUAL_TARGETS && <p role="alert">La recherche automatique accepte un graphe de {MAX_MANUAL_TARGETS} concepts au maximum.</p>}
+          {manualError && <p role="alert" className="kg-form-error">{manualError}</p>}
+          <div className="kg-form-actions"><button type="button" onClick={() => setShowAddNode(false)}>Annuler</button><button type="submit" disabled={isLoading || !manualName.trim() || graph.nodes.length > MAX_MANUAL_TARGETS}>Ajouter et rechercher les liens</button></div>
+        </form>}
         <section className="kg-filter-card"><div className="kg-section-title"><h3>Niveaux sémantiques</h3><button onClick={resetFilters} title="Réinitialiser les filtres" aria-label="Réinitialiser les filtres"><RotateCcw size={14} /></button></div>
           <div className="kg-family-filters">{SEMANTIC_LEVELS.map(item => <label key={item.level}>
             <input type="checkbox" aria-label={`Niveau ${item.level} : ${item.label}`} checked={levels.has(item.level)} onChange={() => setLevels(previous => { const next = new Set(previous); if (next.has(item.level)) next.delete(item.level); else next.add(item.level); return next; })} />
@@ -294,6 +319,7 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
           </section> : selectedNode ? <section className="kg-detail-card">
             <h3><span className="kg-dot" style={{ backgroundColor: familyConfig(selectedNode.family).color }} />{selectedNode.name}</h3>
             <p className="kg-node-family">{familyConfig(selectedNode.family).label} · {selectedNode.node_type}</p>
+            {selectedNode.properties.manual_concept === true && <p className="kg-muted">Concept ajouté manuellement pour orienter la recherche. Son ajout ne valide aucune relation médicale.</p>}
             {selectedNode.id !== rootId && <p className="kg-muted">{nodeLevels.get(selectedNode.id) ? `Niveau ${nodeLevels.get(selectedNode.id)} · ${SEMANTIC_LEVELS[(nodeLevels.get(selectedNode.id) as SemanticLevel) - 1].label}` : 'Sans chemin connu vers le centre'}</p>}
             {typeof selectedNode.properties.description === 'string' && <p>{selectedNode.properties.description}</p>}
             {selectedNode.aliases.length > 0 && <p className="kg-muted">Synonymes : {selectedNode.aliases.join(', ')}</p>}
@@ -304,6 +330,7 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
                 {index > 0 && <button className="kg-path-edge" onClick={() => selectEdge(selectedPath.edgeIds[index - 1])}>Voir le lien <Link2 size={12} /></button>}
                 <button onClick={() => selectNode(id)}>{lookup.get(id)?.name}</button></li>)}</ol></div>}
             {!selectedPath && selectedNode.id !== rootId && <p className="kg-muted">Aucun chemin visible jusqu’au centre avec les filtres actuels.</p>}
+            {selectedNode.properties.manual_concept === true && neighbors.length === 0 && <p className="kg-muted">{isLoading ? 'Recherche de liens en cours…' : 'Aucun lien retourné pour ce concept. Cela ne prouve pas une absence de relation.'}</p>}
             <h4>Relations de ce nœud · {neighbors.length}</h4><ul className="kg-relations-list">{neighbors.map(edge => <li key={edge.id}><button onClick={() => selectEdge(edge.id)}>
               <span className={`kg-mini-line kg-line-key--${edge.qualifier}`} /><span>{lookup.get(edge.source)?.name} {edge.direction === 'undirected' ? '↔' : '→'} {lookup.get(edge.target)?.name}<small>{labelRelation(edge)} · {qualifierLabel(edge.qualifier)}</small></span><ChevronRight size={14} /></button></li>)}</ul>
             {selectedNode.references.length > 0 && <><h4>Références du concept</h4><References references={selectedNode.references} /></>}

@@ -51,6 +51,7 @@ if (!ready) {
 const externalRequests = [];
 const browserErrors = [];
 const passedChecks = [];
+const manualRequests = [];
 const recordPass = description => { passedChecks.push(description); console.log(`PASS: ${description}`); };
 const executablePath = process.env.GRAPH_BROWSER_EXECUTABLE
   || (existsSync(chromium.executablePath()) ? chromium.executablePath()
@@ -66,6 +67,18 @@ async function openHarness(query = '', viewport = { width: 1440, height: 1000 })
   await nextPage.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.origin === origin) return route.continue();
+    if (query.includes('session=manual') && url.href === 'http://localhost:1234/v1/chat/completions') {
+      const envelope = route.request().postDataJSON();
+      const message = envelope.messages.find(message => message.role === 'user').content;
+      const request = JSON.parse(message.slice(message.indexOf('{'), message.lastIndexOf('}') + 1));
+      manualRequests.push(request);
+      if (manualRequests.length === 2) return route.fulfill({ status: 503, body: 'Synthetic one-off failure', headers: { 'Access-Control-Allow-Origin': '*' } });
+      const focus = request.existing_nodes[0], target = request.existing_nodes[1];
+      return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify({
+        nodes: [{ id: focus.id, label: focus.name, node_type: focus.node_type }, { id: 'foreign', label: 'Concept étranger', node_type: 'DRUG' }],
+        edges: [{ source_id: focus.id, target_id: target.id, edge_type: 'ASSOCIATED_WITH' }, { source_id: 'foreign', target_id: target.id, edge_type: 'TREATS' }],
+      }) } }] }, headers: { 'Access-Control-Allow-Origin': '*' } });
+    }
     // Every non-local request is denied, including all patient APIs and AI calls.
     externalRequests.push(`${route.request().method()} ${url.origin}${url.pathname}`);
     return route.abort('blockedbyclient');
@@ -306,6 +319,39 @@ try {
   assert.match(await geneRoot.locator('.kg-node-family').innerText(), /GENE/);
   recordPass('an explicit gene root takes precedence over a legacy ring-zero pathology');
   await geneRoot.close();
+
+  const manual = await openHarness('?session=manual&dataset=dense&webgl=off');
+  await waitForMode(manual, '2d');
+  await manual.getByRole('button', { name: 'Ajouter un nœud', exact: true }).click();
+  await manual.getByLabel('Nom du concept', { exact: true }).fill('Gène ajouté pour la recherche');
+  await manual.getByLabel('Type de concept', { exact: true }).selectOption('GENE');
+  await manual.getByRole('button', { name: 'Ajouter et rechercher les liens', exact: true }).click();
+  await manual.getByRole('alert').waitFor();
+  assert.equal(manualRequests.length, 2);
+  assert.equal((await manual.evaluate(() => window.__knowledgeGraphHarness.manualGraph)).knowledge_graph.nodes.length, 231);
+  await manual.getByRole('button', { name: 'Réessayer', exact: true }).click();
+  await manual.waitForFunction(() => document.querySelector('button[aria-label="Ajouter un nœud"]')?.disabled === false && !document.querySelector('[role="alert"]'));
+  assert.equal(manualRequests.length, 4);
+  assert.deepEqual(manualRequests[1].existing_nodes, manualRequests[2].existing_nodes, 'Retry must resume the failed batch');
+  assert.notDeepEqual(manualRequests[0].existing_nodes, manualRequests[2].existing_nodes, 'Successful paid batches must not repeat');
+  const manualGraph = (await manual.evaluate(() => window.__knowledgeGraphHarness.manualGraph)).knowledge_graph;
+  const addedNodes = manualGraph.nodes.filter(node => node.properties.manual_concept === true);
+  assert.equal(addedNodes.length, 1);
+  assert.equal(manualGraph.nodes.length, 231, 'No foreign generated nodes may enter the graph');
+  assert.equal(manualGraph.edges.filter(edge => edge.source === addedNodes[0].id || edge.target === addedNodes[0].id).length, 3);
+  assert.ok(manualGraph.edges.filter(edge => edge.source === addedNodes[0].id || edge.target === addedNodes[0].id).every(edge => edge.qualifier === 'unverified'));
+  await snapshot(manual, 'knowledge-graph-manual-node');
+  await manual.close();
+  recordPass('manual node links to existing targets in bounded batches, survives failure and resumes without repeating successful batches');
+  const manualMobile = await openHarness('?session=manual&webgl=off', { width: 390, height: 844 });
+  await waitForMode(manualMobile, '2d');
+  await manualMobile.getByRole('button', { name: 'Ajouter un nœud', exact: true }).click();
+  await manualMobile.getByLabel('Nom du concept', { exact: true }).fill('Concept mobile');
+  assert.ok(await manualMobile.getByRole('button', { name: 'Ajouter et rechercher les liens', exact: true }).isVisible());
+  await assertNoOverflow(manualMobile);
+  await snapshot(manualMobile, 'knowledge-graph-manual-node-mobile');
+  await manualMobile.close();
+  recordPass('manual node form remains usable on a 390px mobile viewport');
 
   const three = await openHarness();
   await waitForMode(three, '3d');
