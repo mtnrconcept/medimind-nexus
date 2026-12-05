@@ -8,6 +8,7 @@ import uuid
 from fastapi import APIRouter, FastAPI, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
+from renal_lab import read_report
 from lab_jobs import Worker, default_queue
 from lab_runtime import LabError, health
 from lab_watch import Notebook, ResearchService
@@ -29,12 +30,12 @@ def dispatch(command):
             gpu, issue = None, exc.code
         return {"schema": 1, "gpu": gpu, "issue": issue, "campaigns": queue.list()}
     if action == "discovery" and set(command) == {"action"}:
-        return research.notebook.read()
+        return {**research.notebook.read(), "renal": read_report(queue.directory)}
     if action == "set_discovery" and set(command) == {"action", "enabled"}:
         research.notebook.enable(command["enabled"])
         if command["enabled"]:
             research.start()
-        return research.notebook.read()
+        return {**research.notebook.read(), "renal": read_report(queue.directory)}
     expected = {"action", "id", "profile", "minutes"} if action == "start" else {"action", "id"}
     if set(command) != expected or action not in ("start", "report", "cancel"):
         raise ValueError("Invalid fields")

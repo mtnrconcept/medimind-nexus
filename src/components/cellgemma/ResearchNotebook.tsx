@@ -1,12 +1,14 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 
+import RenalNotebook from './RenalNotebook';
+
 type Command = {action:'discovery'} | {action:'set_discovery'; enabled:boolean};
 const labels: Record<string,string> = {replicated:'Retrouvé par deux équipes à 5 µM', one_exact:'Retrouvé dans une étude à 5 µM',
   cross_dose:'Concordant à une autre concentration', mixed:'Études discordantes', opposite:'Sens opposé', inconclusive:'Indécis'};
 const outcomes: Record<string,string> = {supported:'même sens', opposite:'sens opposé', inconclusive:'indécis', missing:'mesure indisponible'};
 type Candidate = {gene:string; direction:number; level:string; studies:{series:string;dose_um:number;outcome:string;
   lfc:number|null;padj:number|null;followup_48h?:string}[]};
-type Notebook = {schema:string;enabled:boolean;checked:string|null;next_public_check:string|null;issue:string|null;snapshots:number;
+type Notebook = {schema:string;renal?:unknown;enabled:boolean;checked:string|null;next_public_check:string|null;issue:string|null;snapshots:number;
   alerts?:{gene:string;level:string;recorded:number}[];
   result:null|{panel:number;counts:Record<string,number>;next_question:{text:string};model:{runs:number;campaign_ids:string[]};
     source_study:string; studies:{series:string;dose_um:number;pmid:string}[];candidates:Candidate[]};
@@ -96,6 +98,7 @@ export default function ResearchNotebook({request,exportLocal}:{request:(c:Comma
       try{if(f.size>750000)throw Error('Fichier trop volumineux.');setOpened(parseNotebook(JSON.parse(await f.text())));setMessage('');}
       catch(err){setMessage(err instanceof Error?err.message:'Fichier illisible.');}
     }}/></label>
+    {current && <RenalNotebook report={current.renal} />}
     {message&&<p role="status">{message}</p>}
     {current?.issue&&<p role="alert">{current.issue}</p>}
     {current&&Object.entries(current.watch.errors).map(([k,v])=><p role="status" key={k}>{k} · {v}</p>)}
