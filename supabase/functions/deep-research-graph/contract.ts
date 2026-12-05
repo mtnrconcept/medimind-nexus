@@ -1,3 +1,4 @@
+import { selectBridgePaths } from '../_shared/graph-bridge-paths.ts';
 import type { SourceRecord, SourceStatus } from './sources.ts';
 import { MEDICAL_WEB_DOMAINS } from '../cross-data-analyzer/agent-contract.ts';
 
@@ -83,10 +84,11 @@ function hash(value: string) {
 }
 
 export interface ExistingNode {
-    id?: string; name: string; node_type: string; canonical_id?: string; family?: string;
+    id?: string; name: string; node_type: string; canonical_id?: string; family?: string; is_root?: boolean;
 }
 export interface GraphInput {
     topic: string; topicType: string; pathologies: string[]; existingNodes: ExistingNode[]; maxNodes: number; maxDepth: number;
+    connectionMode?: 'existing' | 'bridges';
 }
 export interface GraphNode {
     id: string; node_type: string; label: string; description: string; weight: number; source: string;
@@ -228,6 +230,11 @@ function edgeEvidence(raw: Record<string, unknown>, registry: Map<string, GraphE
     if (qualifier === 'established' && (status !== 'supported' || !studyType || !population || !text(raw.rationale))) {
         qualifier = status === 'hypothesis' ? 'research' : sources.length ? 'association' : 'unverified';
     }
+    if ((edgeType === 'CONTRAINDICATED_IF' || edgeType === 'CONTRAINDICATION') && !text(raw.context, 700)) {
+        qualifier = 'unverified';
+        if (status === 'supported') status = 'limited';
+        limitations.push('La condition clinique de cette contre-indication reste à vérifier.');
+    }
     return { edgeType, qualifier, evidence: { status, sources: sources.slice(0, 8), limitations: [...new Set(limitations)],
         ...(studyType ? { study_type: studyType } : {}), ...(population ? { population } : {}) } as GraphEvidence };
 }
@@ -284,6 +291,7 @@ export function normalizeGraph(raw: unknown, input: GraphInput, statuses: Source
         if (ids.has(item.id)) { mergeParents(nodesById.get(item.id)); continue; }
         const duplicate = identities.get(key);
         if (duplicate) { references.set(item.id, duplicate); mergeParents(nodesById.get(duplicate)); continue; }
+        if (input.connectionMode === 'existing') { rejectedNodes++; continue; }
         if (references.has(item.id)) { rejectedNodes++; continue; }
         const label = item.label.trim();
         ids.add(item.id); identities.set(key, item.id); references.set(item.id, item.id); nameReference(label, item.id);
@@ -311,6 +319,7 @@ export function normalizeGraph(raw: unknown, input: GraphInput, statuses: Source
         const relation = text(item.edge_type, 80).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase();
         const rationale = text(item.rationale) || 'Relation non documentée.';
         if (!source || !target || source === target || !/^[A-Z][A-Z0-9_]{1,79}$/.test(relation)) { rejectedEdges++; continue; }
+        if (input.connectionMode === 'existing' && !centers.some(node => node.id === source || node.id === target)) { rejectedEdges++; continue; }
         const context = text(item.context, 700);
         const evidence = edgeEvidence(item, registry, relation);
         const polarity: GraphEdge['polarity'] = ['supports', 'contradicts', 'mixed', 'unknown'].includes(String(item.polarity))
@@ -346,13 +355,31 @@ export function normalizeGraph(raw: unknown, input: GraphInput, statuses: Source
         if (depth >= input.maxDepth) continue;
         for (const next of adjacency.get(id) ?? []) if (!distances.has(next)) { distances.set(next, depth + 1); queue.push(next); }
     }
+    const roots = new Set(input.existingNodes.filter(node => node.is_root).map(node => references.get(node.id || node.name) || node.name));
+    let bridgeTruncated = false;
+    if (input.connectionMode === 'bridges') {
+        const paths = selectBridgePaths(edges.map(edge => ({ source: edge.source_id, target: edge.target_id })),
+            centers[0].id, new Set([...anchors].filter(id => id !== centers[0].id)), input.maxDepth, roots);
+        bridgeTruncated = paths.truncated;
+        for (const node of nodes) if (!paths.nodeIds.has(node.id)) distances.delete(node.id);
+        for (let index = edges.length - 1; index >= 0; index--) if (!paths.edgeIndices.has(index)) edges.splice(index, 1);
+    }
     const reached = nodes.filter(node => distances.has(node.id));
     const selected = reached.sort((a, b) => distances.get(a.id)! - distances.get(b.id)!).slice(0, input.maxNodes)
         .map(node => ({ ...node, depth: distances.get(node.id)! }));
     const endpoints = new Set([...selected.map(node => node.id), ...anchors]);
-    const selectedEdges = edges.filter(edge => endpoints.has(edge.source_id) && endpoints.has(edge.target_id));
-    const truncated = selected.length < nodes.length || value.nodes.length > 600 || value.edges.length > 2400;
+    let selectedEdges = edges.filter(edge => endpoints.has(edge.source_id) && endpoints.has(edge.target_id));
+    // A node budget must not leave half a bridge visible.
+    if (input.connectionMode === 'bridges') {
+        const paths = selectBridgePaths(selectedEdges.map(edge => ({ source: edge.source_id, target: edge.target_id })),
+            centers[0].id, new Set([...anchors].filter(id => id !== centers[0].id)), input.maxDepth, roots);
+        selectedEdges = selectedEdges.filter((_, index) => paths.edgeIndices.has(index));
+        for (let index = selected.length - 1; index >= 0; index--) if (!paths.nodeIds.has(selected[index].id)) selected.splice(index, 1);
+        bridgeTruncated ||= paths.truncated;
+    }
+    const truncated = bridgeTruncated || selected.length < nodes.length || value.nodes.length > 600 || value.edges.length > 2400;
     const limitations = strings(value.limitations, 12, 500);
+    if (input.connectionMode === 'bridges' && !selectedEdges.length) limitations.push('Aucun chemin vers les concepts existants trouvé dans cette recherche bornée. Cela ne prouve pas une absence de relation.');
     if (rejectedNodes || rejectedEdges) limitations.push('Des éléments invalides, des références utilisées comme nœuds ou des liens sans extrémités valides ont été écartés.');
     if (truncated) limitations.push('Exploration bornée : certains concepts sont hors de cette page, sans chemin explicite ou au-delà de la profondeur demandée.');
     return { nodes: selected, edges: selectedEdges, research_summary: text(value.research_summary, 6000), limitations,

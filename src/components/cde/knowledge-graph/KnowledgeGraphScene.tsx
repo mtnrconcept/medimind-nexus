@@ -4,7 +4,8 @@ import { Html, Line, OrbitControls } from '@react-three/drei';
 import * as THREE from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { GRAPH_FAMILIES, type KnowledgeEdge } from '@/lib/knowledgeGraph/model';
-import { connectionPoints, type ConstellationLayout, type PositionedNode } from '@/lib/knowledgeGraph/layout';
+import { easeOutCubic, perspectiveFitDistance } from '@/lib/knowledgeGraph/camera';
+import { connectionPoints, type ConstellationLayout, type PositionedNode, type Point3 } from '@/lib/knowledgeGraph/layout';
 
 export interface CameraCommand { type: 'fit' | 'in' | 'out'; sequence: number }
 export interface GraphSceneProps {
@@ -20,6 +21,7 @@ export interface GraphSceneProps {
   mode: '3d' | '2d';
   showLabels: boolean;
   onSelectNode: (id: string) => void;
+  onMoveNode: (id: string, position: Point3) => void;
   onSelectEdge: (id: string) => void;
   onSelectFamily: (family: string) => void;
   onBackground: () => void;
@@ -54,51 +56,120 @@ function ContextLossGuard({ onFallback }: { onFallback: () => void }) {
   return null;
 }
 
-function CameraRig({ command, bounds }: { command: CameraCommand; bounds: ConstellationLayout['bounds'] }) {
+function CameraRig({ command, layout, selectedNodeId, focusSequence }: {
+  command: CameraCommand; layout: ConstellationLayout; selectedNodeId: string | null; focusSequence: number;
+}) {
   const { camera, size, invalidate } = useThree();
   const controls = useRef<OrbitControlsImpl>(null);
-  const fit = useRef(1);
-  const latestBounds = useRef(bounds);
-  latestBounds.current = bounds;
-  useEffect(() => {
-    const extent = latestBounds.current;
-    fit.current = Math.min(size.width / extent.width, size.height / extent.height) * 0.94;
-    camera.zoom = fit.current;
-    camera.position.set(24, 16, 1200);
+  const latestLayout = useRef(layout);
+  latestLayout.current = layout;
+  const flight = useRef<{
+    startedAt: number; duration: number; from: THREE.Vector3; to: THREE.Vector3;
+    targetFrom: THREE.Vector3; targetTo: THREE.Vector3;
+  } | null>(null);
+  const fitCamera = () => {
+    flight.current = null;
+    const { bounds, nodes } = latestLayout.current;
+    const depth = Math.max(100, ...nodes.map(item => Math.abs(item.position[2]) * 2 + item.radius * 2));
+    const distance = perspectiveFitDistance(bounds.width, bounds.height, depth,
+      (camera as THREE.PerspectiveCamera).fov, size.width / Math.max(1, size.height));
+    camera.zoom = 1;
+    camera.position.set(0, 0, distance);
     camera.up.set(0, 1, 0);
     camera.lookAt(0, 0, 0);
     camera.updateProjectionMatrix();
     controls.current?.target.set(0, 0, 0);
     controls.current?.update();
     invalidate();
-  }, [camera, size.width, size.height, invalidate]);
+  };
+  const fitCameraRef = useRef(fitCamera);
+  fitCameraRef.current = fitCamera;
+  useEffect(() => { fitCameraRef.current(); }, [camera, size.width, size.height]);
   useEffect(() => {
-    if (command.type === 'fit') {
-      const extent = latestBounds.current;
-      fit.current = Math.min(size.width / extent.width, size.height / extent.height) * 0.94;
-      camera.zoom = fit.current;
-      camera.position.set(24, 16, 1200);
-      camera.up.set(0, 1, 0);
-      controls.current?.target.set(0, 0, 0);
-      camera.lookAt(0, 0, 0);
-    } else camera.zoom = THREE.MathUtils.clamp(camera.zoom * (command.type === 'in' ? 1.25 : 0.8), 0.12, 6);
-    camera.updateProjectionMatrix();
-    controls.current?.update();
+    if (command.type === 'fit') fitCameraRef.current();
+    else {
+      flight.current = null;
+      const target = controls.current?.target ?? new THREE.Vector3();
+      camera.position.sub(target).multiplyScalar(command.type === 'in' ? 0.8 : 1.25).add(target);
+      controls.current?.update();
+      invalidate();
+    }
+  }, [command, camera, invalidate]);
+  useEffect(() => {
+    if (!selectedNodeId || !controls.current) { flight.current = null; return; }
+    const node = latestLayout.current.nodes.find(item => item.node.id === selectedNodeId);
+    if (!node) return;
+    const targetTo = new THREE.Vector3(...node.position);
+    const direction = camera.position.clone().sub(controls.current.target).normalize();
+    if (direction.lengthSq() === 0) direction.set(0, 0, 1);
+    const distance = Math.max(120, node.radius * 7);
+    flight.current = {
+      startedAt: performance.now(), duration: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : 0.9,
+      from: camera.position.clone(), to: targetTo.clone().addScaledVector(direction, distance),
+      targetFrom: controls.current.target.clone(), targetTo,
+    };
     invalidate();
-  }, [command, camera, invalidate, size.width, size.height]);
+  }, [selectedNodeId, focusSequence, camera, invalidate]);
+  useFrame(() => {
+    const current = flight.current;
+    if (!current || !controls.current) return;
+    // Demand rendering may resume after a long idle; a stale frame delta would skip the animation.
+    const elapsed = (performance.now() - current.startedAt) / 1000;
+    const progress = current.duration === 0 ? 1 : Math.min(1, elapsed / current.duration);
+    const eased = easeOutCubic(progress);
+    camera.position.lerpVectors(current.from, current.to, eased);
+    controls.current.target.lerpVectors(current.targetFrom, current.targetTo, eased);
+    controls.current.update();
+    if (progress === 1) flight.current = null;
+    else invalidate();
+  });
   return <OrbitControls ref={controls} makeDefault enableDamping={false} enablePan screenSpacePanning
-    minZoom={0.12} maxZoom={6} rotateSpeed={0.5} zoomSpeed={0.8}
+    minDistance={30} maxDistance={20000} rotateSpeed={0.5} zoomSpeed={0.8}
+    onStart={() => { flight.current = null; }}
     mouseButtons={{ LEFT: THREE.MOUSE.ROTATE, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN }} />;
 }
 
-function SphereNode({ item, selected, dimmed, showLabel, onSelect }: {
-  item: PositionedNode; selected: boolean; dimmed: boolean; showLabel: boolean; onSelect: () => void;
+function SphereNode({ item, selected, dimmed, showLabel, onSelect, onMove }: {
+  item: PositionedNode; selected: boolean; dimmed: boolean; showLabel: boolean; onSelect: () => void; onMove: (position: Point3) => void;
 }) {
   const [hovered, setHovered] = useState(false);
+  const { camera, gl, controls } = useThree();
+  const cleanup = useRef<(() => void) | null>(null);
+  const moved = useRef(false);
+  useEffect(() => () => cleanup.current?.(), []);
+  const beginDrag = (event: PointerEvent) => {
+    if (event.button !== 0) return;
+    cleanup.current?.(); moved.current = false;
+    const orbit = controls as OrbitControlsImpl | null;
+    if (orbit) orbit.enabled = false;
+    const normal = new THREE.Vector3(); camera.getWorldDirection(normal);
+    const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, new THREE.Vector3(...item.position));
+    const raycaster = new THREE.Raycaster();
+    const pointAt = (clientX: number, clientY: number) => {
+      const rect = gl.domElement.getBoundingClientRect();
+      raycaster.setFromCamera(new THREE.Vector2((clientX - rect.left) / rect.width * 2 - 1, -(clientY - rect.top) / rect.height * 2 + 1), camera);
+      return raycaster.ray.intersectPlane(plane, new THREE.Vector3());
+    };
+    const start = pointAt(event.clientX, event.clientY);
+    if (!start) { if (orbit) orbit.enabled = true; return; }
+    const initial = new THREE.Vector3(...item.position);
+    const move = (e: PointerEvent) => {
+      if (e.pointerId !== event.pointerId) return;
+      if (Math.hypot(e.clientX - event.clientX, e.clientY - event.clientY) < 4 && !moved.current) return;
+      const current = pointAt(e.clientX, e.clientY);
+      if (!current) return;
+      moved.current = true;
+      const p = initial.clone().add(current.sub(start));
+      onMove([p.x, p.y, p.z]);
+    };
+    const end = (e: PointerEvent) => { if (e.pointerId === event.pointerId) cleanup.current?.(); };
+    cleanup.current = () => { window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', end); window.removeEventListener('pointercancel', end); if (orbit) orbit.enabled = true; cleanup.current = null; };
+    window.addEventListener('pointermove', move); window.addEventListener('pointerup', end); window.addEventListener('pointercancel', end);
+  };
   const color = item.isCenter ? '#f46c73' : colorOf(item.node.family);
   const radius = item.radius * (selected ? 1.15 : 1);
   return <group position={item.position}>
-    <mesh onClick={event => { event.stopPropagation(); onSelect(); }}
+    <mesh onPointerDown={event => { event.stopPropagation(); beginDrag(event.nativeEvent); }} onClick={event => { event.stopPropagation(); if (!moved.current) onSelect(); }}
       onPointerOver={event => { event.stopPropagation(); setHovered(true); }} onPointerOut={() => setHovered(false)}>
       <sphereGeometry args={[radius, item.isCenter ? 40 : 20, item.isCenter ? 32 : 16]} />
       <meshStandardMaterial color={color} emissive={color} emissiveIntensity={selected || hovered ? 0.6 : 0.22}
@@ -111,8 +182,8 @@ function SphereNode({ item, selected, dimmed, showLabel, onSelect }: {
     {(item.isCenter || item.isCore || selected || hovered || showLabel) && <Html center
       position={[...item.labelOffset, radius + 2]}
       zIndexRange={[30, 5]} style={{ pointerEvents: 'none', opacity: dimmed && !hovered ? 0.25 : 1 }}>
-      <button type="button" onClick={event => { event.stopPropagation(); onSelect(); }}
-        onPointerDown={event => event.stopPropagation()} onPointerUp={event => event.stopPropagation()}
+      <button type="button" onClick={event => { event.stopPropagation(); if (!moved.current) onSelect(); }}
+        onPointerDown={event => { event.stopPropagation(); beginDrag(event.nativeEvent); }} onKeyDown={() => { moved.current = false; }}
         title={item.node.name} aria-label={`Sélectionner ${item.node.name}`}
         className={`kg-node-label ${item.isCenter ? 'kg-node-label--center' : item.isCore ? 'kg-node-label--core' : ''} ${selected ? 'is-selected' : ''}`}
         style={{ pointerEvents: 'auto', '--node-color': color,
@@ -186,13 +257,14 @@ function SceneNodes(props: GraphSceneProps) {
   });
   return <>{props.layout.nodes.filter(item => props.visibleNodeIds.has(item.node.id)).map(item => <SphereNode key={item.node.id} item={item}
     selected={props.selectedNodeId === item.node.id} dimmed={props.focus && props.highlightedNodes.size > 0 && !props.highlightedNodes.has(item.node.id)}
-    showLabel={props.showLabels || labelIds.has(item.node.id)} onSelect={() => props.onSelectNode(item.node.id)} />)}</>;
+    showLabel={props.showLabels || labelIds.has(item.node.id)} onSelect={() => props.onSelectNode(item.node.id)} onMove={position => props.onMoveNode(item.node.id, position)} />)}</>;
 }
 
 function WebGLScene(props: GraphSceneProps) {
   const { layout, visibleNodeIds, focus, highlightedNodes, highlightedEdges } = props;
+  const [focusSequence, setFocusSequence] = useState(0);
   return <CanvasBoundary onFallback={props.onFallback}>
-    <Canvas orthographic camera={{ position: [24, 16, 1200], near: 0.1, far: 5000, zoom: 0.8 }}
+    <Canvas camera={{ position: [0, 0, 2800], fov: 45, near: 1, far: 30000 }}
       dpr={[1, 1.75]} frameloop="demand" gl={{ antialias: true, alpha: true, powerPreference: 'high-performance' }}
       onCreated={({ gl }) => { gl.domElement.setAttribute('aria-label', 'Graphe de connaissances en trois dimensions'); }}
       onPointerMissed={event => {
@@ -203,8 +275,16 @@ function WebGLScene(props: GraphSceneProps) {
       <ambientLight intensity={0.95} /><directionalLight position={[-350, 600, 900]} intensity={2.2} />
       <pointLight position={[300, -200, 450]} intensity={0.65} />
       <ContextLossGuard onFallback={props.onFallback} />
-      <CameraRig command={props.command} bounds={layout.bounds} />
+      <CameraRig command={props.command} layout={layout} selectedNodeId={props.selectedNodeId} focusSequence={focusSequence} />
       <Suspense fallback={null}>
+        {layout.rings?.map(ring => <group key={ring.level}>
+          {[0, 1, 2].map(axis => <Line key={axis} points={Array.from({ length: 129 }, (_, i): Point3 => {
+            const a = Math.cos(i / 128 * Math.PI * 2) * ring.radius;
+            const b = Math.sin(i / 128 * Math.PI * 2) * ring.radius;
+            return axis === 0 ? [a, b, 0] : axis === 1 ? [a, 0, b] : [0, a, b];
+          })} color="#7b98c2" transparent opacity={0.12} lineWidth={0.8} raycast={() => null} />)}
+          <Html position={[0, -ring.radius, 0]} center style={{ pointerEvents: 'none' }}><span className="kg-ring-label">Niveau {ring.level}</span></Html>
+        </group>)}
         {layout.groups.filter(group => group.nodeIds.some(id => visibleNodeIds.has(id))).map(group => <group key={group.family} position={group.position}>
           <mesh scale={[group.radius[0], group.radius[1], 1]} raycast={() => null}>
             <circleGeometry args={[1, 64]} /><meshBasicMaterial color={colorOf(group.family)} transparent opacity={0.055} depthWrite={false} side={THREE.DoubleSide} />
@@ -223,7 +303,7 @@ function WebGLScene(props: GraphSceneProps) {
         {props.edges.map(edge => <RelationLine key={edge.id} edge={edge} layout={layout}
           active={props.selectedEdgeId === edge.id || highlightedEdges.has(edge.id)}
           dimmed={focus && highlightedEdges.size > 0 && !highlightedEdges.has(edge.id)} onSelect={() => props.onSelectEdge(edge.id)} />)}
-        <SceneNodes {...props} />
+        <SceneNodes {...props} onSelectNode={id => { setFocusSequence(value => value + 1); props.onSelectNode(id); }} />
       </Suspense>
     </Canvas>
   </CanvasBoundary>;
@@ -235,6 +315,7 @@ function FlatScene(props: GraphSceneProps) {
   const [zoom, setZoom] = useState(1);
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const drag = useRef<{ x: number; y: number; px: number; py: number } | null>(null);
+  const nodeDrag = useRef<{ id: string; x: number; y: number; start: Point3; moved: boolean } | null>(null);
   const { layout, visibleNodeIds } = props;
   const { width, height } = layout.bounds;
   useEffect(() => {
@@ -255,15 +336,24 @@ function FlatScene(props: GraphSceneProps) {
       drag.current = { x: event.clientX, y: event.clientY, px: pan.x, py: pan.y };
       event.currentTarget.setPointerCapture(event.pointerId);
     }} onPointerMove={event => {
+      if (nodeDrag.current && svg.current) {
+        const rect = svg.current.getBoundingClientRect();
+        const ratio = Math.max(width / rect.width, height / rect.height) / zoom;
+        const d = nodeDrag.current;
+        if (Math.hypot(event.clientX - d.x, event.clientY - d.y) >= 4) d.moved = true;
+        if (d.moved) props.onMoveNode(d.id, [d.start[0] + (event.clientX - d.x) * ratio, d.start[1] - (event.clientY - d.y) * ratio, d.start[2]]);
+        return;
+      }
       if (!drag.current || !svg.current) return;
       const rect = svg.current.getBoundingClientRect();
       const ratio = Math.max(width / rect.width, height / rect.height);
       setPan({ x: drag.current.px + (event.clientX - drag.current.x) * ratio, y: drag.current.py + (event.clientY - drag.current.y) * ratio });
     }} onPointerUp={event => {
+      if (nodeDrag.current) { const d = nodeDrag.current; nodeDrag.current = null; if (!d.moved) props.onSelectNode(d.id); if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); return; }
       if (drag.current && Math.hypot(event.clientX - drag.current.x, event.clientY - drag.current.y) < 4) props.onBackground();
       drag.current = null;
       if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId);
-    }} onPointerCancel={() => { drag.current = null; }}>
+    }} onPointerCancel={() => { drag.current = null; nodeDrag.current = null; }}>
     <defs>
       {[...GRAPH_FAMILIES, { id: 'center', color: '#f46c73' }].map(family => <radialGradient key={family.id} id={`${id}-${family.id}`} cx="30%" cy="22%" r="77%">
         <stop offset="0" stopColor="#fff" stopOpacity="0.92" /><stop offset="0.22" stopColor={family.color} />
@@ -274,6 +364,7 @@ function FlatScene(props: GraphSceneProps) {
       </marker>
     </defs>
     <g transform={`translate(${pan.x} ${pan.y}) scale(${zoom})`}>
+      {layout.rings?.map(ring => <g key={ring.level} pointerEvents="none"><circle cx="0" cy="0" r={ring.radius} fill="none" stroke="#7b98c2" strokeOpacity=".2" /><text x="0" y={ring.radius - 6} textAnchor="middle" fill="#9ab4d2" fontSize="12">Niveau {ring.level}</text></g>)}
       {layout.groups.filter(group => group.nodeIds.some(nodeId => visibleNodeIds.has(nodeId))).map(group => <g key={group.family}>
         <ellipse cx={group.position[0]} cy={-group.position[1]} rx={group.radius[0]} ry={group.radius[1]}
           fill={colorOf(group.family)} fillOpacity=".055" stroke={colorOf(group.family)} strokeOpacity=".2" />
@@ -307,7 +398,7 @@ function FlatScene(props: GraphSceneProps) {
         const color = item.isCenter ? '#f46c73' : colorOf(item.node.family);
         return <g key={item.node.id} data-interactive tabIndex={0} role="button" aria-label={`Sélectionner ${item.node.name}`}
           className="kg-svg-node" transform={`translate(${item.position[0]},${-item.position[1]})`} opacity={dim ? 0.2 : 1}
-          onClick={() => props.onSelectNode(item.node.id)} onKeyDown={event => {
+          onPointerDown={event => { if (event.button !== 0 || !svg.current) return; event.stopPropagation(); nodeDrag.current = { id: item.node.id, x: event.clientX, y: event.clientY, start: item.position, moved: false }; svg.current.setPointerCapture(event.pointerId); }} onKeyDown={event => {
             if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); props.onSelectNode(item.node.id); }
           }}>
           <title>{item.node.name}</title>

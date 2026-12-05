@@ -139,6 +139,7 @@ export default function RadialRingsModal({ isOpen, onClose, pathology, pathologi
           <KnowledgeGraphExplorer key={viewRevision} data={session.data} title={topics[0] || graphName}
             isLoading={session.isLoading} progressMessage={session.progressMessage} error={session.error}
             onRetry={session.retry} onExpandNode={session.expandNode} onDeepAnalysis={session.deepAnalysis}
+            onAddNode={session.addManualNode}
             onClose={onClose} onSave={beginSave} onLoad={() => void listSaved()} initialViewState={viewState} />
         </Dialog.Content>
       </Dialog.Portal>
