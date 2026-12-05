@@ -22,11 +22,11 @@ if ($Register) {
 $file = Join-Path $PSScriptRoot 'renal_lab.py'
 $linux = (& wsl.exe -d $Distribution --exec wslpath -a $file).Trim()
 if ($LASTEXITCODE -ne 0 -or !$linux) { throw 'Chemin WSL inaccessible' }
-& wsl.exe -d $Distribution --exec /usr/bin/python3 $linux tick
+$exchange = Join-Path $env:LOCALAPPDATA 'MedimindNexus/RenalExchange'
+[IO.Directory]::CreateDirectory($exchange) | Out-Null
+$mounted = (& wsl.exe -d $Distribution --exec wslpath -a $exchange).Trim()
+if ($LASTEXITCODE -ne 0 -or !$mounted) { throw 'Répertoire de transfert indisponible' }
+& wsl.exe -d $Distribution --exec /usr/bin/python3 $linux tick --exchange $mounted
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$linuxUser = (& wsl.exe -d $Distribution --exec id -un).Trim()
-if ($LASTEXITCODE -ne 0 -or $linuxUser -notmatch '^[a-zA-Z0-9._-]+$') { throw 'Utilisateur WSL indisponible' }
-$public = (& wsl.exe -d $Distribution --exec wslpath -w "/home/$linuxUser/medimind-cellgemma/research-lab/public-shelf/renal-review.md").Trim()
-if ($LASTEXITCODE -ne 0 -or !$public) { throw 'Carnet WSL indisponible' }
-& python (Join-Path $PSScriptRoot 'bookshelf_local.py') $public
+& python (Join-Path $PSScriptRoot 'bookshelf_local.py') (Join-Path $exchange 'public-shelf/renal-review.md')
 exit $LASTEXITCODE

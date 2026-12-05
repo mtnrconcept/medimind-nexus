@@ -252,7 +252,7 @@ def publish_shelf(directory, report):
     shelf.mkdir(exist_ok=True)
     lines = ["# MediMind Nexus · Veille rénale", "", "Revue du " + report["checked"], "",
              "Questions de recherche en néphrologie pédiatrique. Validation clinique et expérimentale requise."]
-    measurements = controls(directory)
+    measurements = report.get("controls",controls(directory))
     for name, keys in measurements.items():
         lines.extend(["", "Contrôle " + name + " · " + ", ".join(f"{k} = {v:.5g}" for k,v in keys.items())])
     for q in report["questions"]:
@@ -277,12 +277,25 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("action", choices=["tick","status","export"])
     parser.add_argument("--directory", type=Path, default=DEFAULT)
+    parser.add_argument("--exchange", type=Path, help="Local cross-runtime directory for the public report and review choice")
     args = parser.parse_args()
+    if args.action == "tick" and args.exchange:
+        from discovery_review import write_json
+        args.exchange.mkdir(parents=True,exist_ok=True)
+        args.directory.mkdir(parents=True,exist_ok=True)
+        decision=args.exchange/"next-research.json"
+        if decision.is_file() and decision.stat().st_size<=4096:
+            try:
+                write_json(args.directory/"next-research.json",json.loads(decision.read_text(encoding="utf-8")))
+            except (ValueError,OSError):
+                pass
     data = refresh(args.directory) if args.action == "tick" else read_report(args.directory)
     if not data:
         raise SystemExit("Aucun cycle rénal enregistré")
     if args.action == "tick":
         publish_shelf(args.directory,data)
+        if args.exchange:
+            publish_shelf(args.exchange,{**data,"controls":controls(args.directory)})
     if args.action == "export":
         print(json.dumps(data,ensure_ascii=False,indent=2))
     else:
