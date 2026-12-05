@@ -150,7 +150,7 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
   const [webglFailed, setWebglFailed] = useState(!webglSupported);
   const [focus, setFocus] = useState(view.focus ?? false);
   const [showLabels, setShowLabels] = useState(view.showLabels ?? false);
-  const [levels, setLevels] = useState<Set<number>>(() => new Set(view.levels ?? [1, 2]));
+  const [levels, setLevels] = useState<Set<number>>(() => new Set(view.levels ?? [0, 1, 2, 3, 4, 5]));
   const [positions, setPositions] = useState<Record<string, Point3>>(() => view.positions ?? {});
   const [selectedNodeId, setSelectedNodeId] = useState<string | null>(null);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string | null>(null);
@@ -256,7 +256,8 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
       <section className="kg-stage" aria-label="Carte de connaissances" data-testid="knowledge-graph-viewport"
         data-visible-nodes={visibleNodes.length} data-visible-edges={visibleEdges.length} data-mode={mode}>
         <div className="kg-stage-heading"><span className="kg-eyebrow">EXPLORATION SÉMANTIQUE</span><h2>{center?.name || title}</h2>
-          <p>{graph.nodes.length} nœuds · {graph.edges.length} relations</p></div>
+          <p>{graph.nodes.length} nœuds · {graph.edges.length} relations{typeof (data as ResearchGraphData).research?.exploration?.initial_max_nodes === 'number'
+            ? ` · plafond initial ${(data as ResearchGraphData).research.exploration!.initial_max_nodes}` : ''}</p></div>
         <button className="kg-mobile-filter kg-secondary-button" onClick={() => setSidebarOpen(value => !value)} aria-expanded={sidebarOpen}>
           <Filter size={16} />Explorer</button>
         {graph.nodes.length ? <Suspense fallback={<div className="kg-center-state"><Loader2 className="kg-spin" />Chargement de la vue…</div>}>

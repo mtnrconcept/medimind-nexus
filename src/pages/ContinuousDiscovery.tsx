@@ -26,6 +26,8 @@ import TreatmentTools from '@/components/cde/TreatmentTools';
 import DiscoveryEnginePanel from '@/components/cde/DiscoveryEnginePanel';
 import NeuralNetworkGraph from '@/components/cde/NeuralNetworkGraph';
 import RadialRingsModal from '@/components/cde/RadialRingsModal';
+import { InitialNodeLimit } from '@/components/cde/knowledge-graph/InitialNodeLimit';
+import { DEFAULT_INITIAL_NODES } from '@/lib/knowledgeGraph/initialResearch';
 import useMedicalStats from '@/hooks/useMedicalStats';
 import DiscoveryVideoTransition from '@/components/cde/DiscoveryVideoTransition';
 import { useAI } from '@/contexts/AIContext';
@@ -110,6 +112,7 @@ const ContinuousDiscovery = () => {
     const [pathologyContext, setPathologyContext] = useState<any>(null);
     // Radial rings state
     const [isRadialModalOpen, setIsRadialModalOpen] = useState(false);
+    const [radialMaxNodes, setRadialMaxNodes] = useState(DEFAULT_INITIAL_NODES);
     const [radialQueries, setRadialQueries] = useState<string[]>([]);
     const [radialQueryInput, setRadialQueryInput] = useState('');
 
@@ -1092,6 +1095,8 @@ const ContinuousDiscovery = () => {
                                     </Button>
                                 </div>
 
+                                <InitialNodeLimit value={radialMaxNodes} onChange={setRadialMaxNodes} />
+
                                 {/* Comorbidity info */}
                                 {radialQueries.length > 1 && (
                                     <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-sm">
@@ -1114,6 +1119,7 @@ const ContinuousDiscovery = () => {
                     isOpen={isRadialModalOpen}
                     onClose={() => setIsRadialModalOpen(false)}
                     pathologies={radialQueries}
+                    initialMaxNodes={radialMaxNodes}
                     mode="ETIOLOGY"
                 />
 

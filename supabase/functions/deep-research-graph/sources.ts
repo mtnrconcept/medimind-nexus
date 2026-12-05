@@ -132,13 +132,21 @@ export function validMedication(value: unknown): value is string {
 }
 
 export async function collectExternalSources(topic: string, medication: string | undefined,
-    includePubmed: boolean, includeFda: boolean, fetcher: Fetcher = fetch, targetNames: string[] = []) {
+    includePubmed: boolean, includeFda: boolean, fetcher: Fetcher = fetch, targetNames: string[] = [], researchFocus?: string) {
     const terms = (names: string[]) => [...new Set(names.flatMap(name => medicalSearchTerms({ name })))]
         .map(term => JSON.stringify(term)).join(' OR ');
+    const focusTerms: Record<string, string> = {
+        clinical_core: 'guideline OR treatment OR diagnosis', treatments: 'therapy OR treatment OR guideline',
+        mechanisms: 'mechanism OR pathophysiology', complications: 'complication OR adverse', examinations: 'diagnosis OR monitoring OR biomarker',
+        interactions: 'drug interactions OR contraindication', genetics: 'genetics OR mutation', causes: 'etiology OR classification',
+        research: 'clinical trial OR experimental', daily_life: 'quality of life OR exposure',
+    };
+    const focusedQuery = researchFocus && focusTerms[researchFocus]
+        ? '(' + terms([topic]) + ') AND (' + focusTerms[researchFocus] + ')' : topic;
     const [pubmed, fda] = await Promise.all([
         includePubmed ? pubmedSource(targetNames.length
             ? '(' + terms([topic]) + ') AND (' + terms([...new Set(targetNames)].slice(0, 8)) + ')'
-            : topic, fetcher) : status("PubMed", "skipped", [], "Désactivé."),
+            : focusedQuery, fetcher) : status("PubMed", "skipped", [], "Désactivé."),
         includeFda && validMedication(medication) ? fdaSource(medication.trim(), fetcher)
             : status("OpenFDA", "skipped", [], includeFda ? "Aucun médicament explicite." : "Désactivé.")
     ]);

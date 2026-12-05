@@ -5,6 +5,7 @@ import type { RadialRingsData, RingNode } from '@/types/graph';
 import { normalizeKnowledgeGraph } from '@/lib/knowledgeGraph/model';
 import { asResearchGraph, createLocalResearchEvent, readResearchResponse, ResearchPageAccumulator, type ResearchGraphData } from '@/lib/knowledgeGraph/researchStream';
 import { prepareManualNode, manualConnectionRequests, ManualBridgePage, filterConnectionEvent, type ManualNodeInput, type ManualConnectionRequest } from '@/lib/knowledgeGraph/manualNode';
+import { initialNodeLimit, initialPageCount, initialResearchRequest, limitInitialGraph } from '@/lib/knowledgeGraph/initialResearch';
 
 interface Run {
   body: Record<string, unknown>;
@@ -13,6 +14,7 @@ interface Run {
   focusId?: string;
   pages?: ManualConnectionRequest[];
   pageOffset?: number;
+  initialLimit?: number;
 }
 
 function seedGraph(pathologies: string[]): ResearchGraphData {
@@ -21,8 +23,8 @@ function seedGraph(pathologies: string[]): ResearchGraphData {
     properties: { description: 'Point de départ de la recherche.' } })), edges: [] }, micro_signals: [], hypotheses: [] });
 }
 
-export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
-  isOpen: boolean; pathologies: string[]; initialData?: RadialRingsData;
+export function useKnowledgeGraphSession({ isOpen, pathologies, initialData, initialMaxNodes }: {
+  isOpen: boolean; pathologies: string[]; initialData?: RadialRingsData; initialMaxNodes?: number;
 }) {
   const { llmMode, invokeAI } = useAI();
   const ai = useRef({ llmMode, invokeAI });
@@ -39,6 +41,8 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
   const initialized = useRef('');
   const previousInitial = useRef<unknown>(undefined);
   const key = JSON.stringify([...new Set(pathologies.map(value => value.trim()).filter(Boolean))].slice(0, 12));
+  const limit = initialNodeLimit(initialMaxNodes);
+  const initializationKey = `${key}:${limit}`;
 
   const publish = useCallback((next: ResearchGraphData) => { dataRef.current = next; if (mounted.current) setData(next); }, []);
 
@@ -51,12 +55,15 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
     setIsLoading(true); setError(null); setProgressMessage('Recherche des sources et des concepts…');
     const scopeHash = [...request.scope].reduce((hash, char) => Math.imul(hash ^ char.charCodeAt(0), 16777619), 2166136261) >>> 0;
     let accumulator = new ResearchPageAccumulator(request.base, `page-${scopeHash.toString(36)}-${runId}`, request.focusId);
-    const pages = [...(request.pages ?? [request.body])];
+    const pages: Record<string, unknown>[] = request.initialLimit
+      ? Array.from({ length: initialPageCount(request.initialLimit) - (request.pageOffset ?? 0) }, () => ({}))
+      : [...(request.pages ?? [request.body])];
     let bridgePage: ManualBridgePage | undefined;
     let base = request.base;
     let pageIndex = 0;
     let partialPage = false;
     let flush: ReturnType<typeof setTimeout> | undefined;
+    const snapshot = (final = false) => request.initialLimit ? limitInitialGraph(accumulator.snapshot(final), request.initialLimit) : accumulator.snapshot(final);
     const isCurrent = () => generation.current === runId && !controller.signal.aborted && mounted.current;
     const onEvent = (event: Record<string, unknown>) => {
       if (!isCurrent()) return;
@@ -64,19 +71,22 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
       accumulator.accept(safeEvent);
       if (event.type === 'progress' && typeof event.message === 'string') setProgressMessage(`${request.pages ? `Recherche des liens · groupe ${(request.pageOffset ?? 0) + pageIndex + 1} : ` : ''}${event.message}`);
       if (event.type === 'node') setProgressMessage('Ajout des concepts et conservation de leurs références…');
-      if (event.type === 'complete') { if (flush) clearTimeout(flush); flush = undefined; publish(accumulator.snapshot(true)); }
-      else if (!flush) flush = setTimeout(() => { flush = undefined; if (isCurrent()) publish(accumulator.snapshot()); }, 100);
+      if (event.type === 'complete') { if (flush) clearTimeout(flush); flush = undefined; publish(snapshot(true)); }
+      else if (!flush) flush = setTimeout(() => { flush = undefined; if (isCurrent()) publish(snapshot()); }, 100);
     };
     try {
       for (pageIndex = 0; pageIndex < pages.length; pageIndex++) {
         if (!isCurrent()) break;
-        const body = pages[pageIndex];
-        lastRun.current = { ...request, base, ...(request.pages ? { pages: pages.slice(pageIndex) as ManualConnectionRequest[], pageOffset: (request.pageOffset ?? 0) + pageIndex } : {}) };
+        const body = request.initialLimit ? initialResearchRequest(request.body.pathologies as string[], request.initialLimit, (request.pageOffset ?? 0) + pageIndex, base) : pages[pageIndex];
+        if (!body) break;
+        lastRun.current = { ...request, base, ...(request.initialLimit ? { pageOffset: (request.pageOffset ?? 0) + pageIndex }
+          : request.pages ? { pages: pages.slice(pageIndex) as ManualConnectionRequest[], pageOffset: (request.pageOffset ?? 0) + pageIndex } : {}) };
         accumulator = new ResearchPageAccumulator(base, `page-${scopeHash.toString(36)}-${runId}-${pageIndex}`, request.focusId);
         bridgePage = body.connection_mode === 'bridges' ? new ManualBridgePage(base, body as ManualConnectionRequest, `bridge-${runId}-${pageIndex}`) : undefined;
-        setProgressMessage(bridgePage ? 'Recherche d’intermédiaires reliant le concept au graphe existant…' : 'Recherche de liens directs avec les concepts existants…');
+        setProgressMessage(request.initialLimit ? `Exploration initiale · groupe ${(request.pageOffset ?? 0) + pageIndex + 1}/${initialPageCount(request.initialLimit)} · plafond ${request.initialLimit} nœuds…`
+          : bridgePage ? 'Recherche d’intermédiaires reliant le concept au graphe existant…' : 'Recherche de liens directs avec les concepts existants…');
         if (ai.current.llmMode === 'local') {
-          const result = await ai.current.invokeAI('deep-research-graph', { ...body, streaming: false, max_nodes: Math.min(Number(body.max_nodes) || 35, 35) });
+          const result = await ai.current.invokeAI('deep-research-graph', { ...body, streaming: false });
           if (result.error) throw result.error;
           onEvent(createLocalResearchEvent(result.data));
         } else {
@@ -92,13 +102,13 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
           await readResearchResponse(response, onEvent, controller.signal);
         }
         if (!isCurrent()) break;
-        base = accumulator.snapshot(true);
+        base = snapshot(true);
         partialPage ||= base.research.status === 'partial';
         if (base.research.status === 'unavailable') throw new Error('La recherche des relations est indisponible. Les concepts et les résultats précédents restent conservés.');
       }
       if (isCurrent()) {
-        const final = accumulator.snapshot(true);
-        if (request.pages && partialPage) final.research.status = 'partial';
+        const final = snapshot(true);
+        if ((request.pages || request.initialLimit) && partialPage) final.research.status = 'partial';
         publish(final);
         lastRun.current = null;
         setProgressMessage(request.pages ? 'Recherche des liens terminée. Une absence de lien retourné ne prouve pas une absence de relation.' : final.research.status === 'complete' ? 'Recherche terminée.' : 'Résultat partiel conservé.');
@@ -106,7 +116,7 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
       }
     } catch (cause) {
       if (isCurrent()) {
-        publish(accumulator.snapshot(true));
+        publish(snapshot(true));
         setError(cause instanceof Error ? cause.message : 'La recherche a été interrompue. Les éléments reçus restent disponibles.');
       }
     } finally {
@@ -129,17 +139,16 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
   useEffect(() => {
     if (!isOpen) return;
     if (initialData && previousInitial.current !== initialData) {
-      previousInitial.current = initialData; initialized.current = key; loadGraph(initialData); return;
+      previousInitial.current = initialData; initialized.current = initializationKey; loadGraph(initialData); return;
     }
-    if (initialized.current === key) return;
+    if (initialized.current === initializationKey) return;
     const paths = JSON.parse(key) as string[];
     if (!paths.length) return;
-    initialized.current = key;
+    initialized.current = initializationKey;
     const base = seedGraph(paths);
     loadGraph(base);
-    void run({ body: { topic: paths[0], pathologies: paths, max_nodes: 60, max_depth: 3,
-      include_pubmed: true, include_fda: true, streaming: true }, base, scope: 'initial' });
-  }, [isOpen, key, initialData, loadGraph, publish, run]);
+    void run({ body: { pathologies: paths }, initialLimit: limit, base, scope: 'initial' });
+  }, [isOpen, key, initializationKey, limit, initialData, loadGraph, publish, run]);
 
   const expandNode = useCallback((node: RingNode) => {
     const base = dataRef.current;

@@ -4,7 +4,7 @@
 
 Le radial utilise une scène Three.js en cinq niveaux autour du centre. La vue de secours SVG conserve le même graphe, les mêmes filtres et les mêmes détails. L’interface est dynamique : aucun catalogue néphrotique ni relation médicale de démonstration n’est embarqué dans les composants de production.
 
-Les niveaux 1 et 2 sont visibles à l’ouverture ; les niveaux 3 à 5 et les concepts sans chemin connu peuvent être activés dans les filtres. Le classement est une heuristique de navigation calculée sur les relations présentes : les manifestations et mesures directement identifiées par un prédicat approprié sont classées au niveau 1, les liens cliniques directs au niveau 2, les concepts anatomiques, génétiques, moléculaires et mécanistiques directs ainsi que les chemins de deux liens au niveau 3, les chemins de trois liens au niveau 4 et les chemins plus longs au niveau 5. Les concepts classés dans la famille recherche reliés directement sont placés au niveau 5. Les nœuds isolés ne sont attribués à aucun niveau. Le plus court chemin connu détermine la distance ; des chemins supplémentaires restent visibles. Le classement ne constitue ni une validation clinique ni une mesure de la qualité des preuves.
+Les cinq niveaux et les concepts sans chemin connu sont visibles à l’ouverture ; les filtres permettent de réduire cette sélection. Une vue sauvegardée conserve ses filtres explicites. Le classement est une heuristique de navigation calculée sur les relations présentes : les manifestations et mesures directement identifiées par un prédicat approprié sont classées au niveau 1, les liens cliniques directs au niveau 2, les concepts anatomiques, génétiques, moléculaires et mécanistiques directs ainsi que les chemins de deux liens au niveau 3, les chemins de trois liens au niveau 4 et les chemins plus longs au niveau 5. Les concepts classés dans la famille recherche reliés directement sont placés au niveau 5. Les nœuds isolés ne sont attribués à aucun niveau. Le plus court chemin connu détermine la distance ; des chemins supplémentaires restent visibles. Le classement ne constitue ni une validation clinique ni une mesure de la qualité des preuves.
 
 Maintenir un nœud puis le faire glisser modifie uniquement sa position visuelle en 2D ou 3D ; les relations suivent leurs extrémités. La position et les niveaux affichés sont inclus dans l’état de vue sauvegardé, sans modifier les données ou les preuves. Un changement explicite de centre réinitialise les positions manuelles pour recalculer les cercles. Les anciennes vues sans ces champs restent lisibles.
 
@@ -53,7 +53,7 @@ Le flux émet les centres, les phases `progress`, les états `sources`, les nœu
 
 Une page est bornée à 150 nœuds retournés, centres inclus, et une profondeur maximale de 4 liens depuis ses centres ou les concepts existants servant d’ancrage. Le graphe accumule les pages lors des explorations successives ; cette borne ne limite donc pas sa taille totale ni sa distance cumulée au premier centre. Les états `truncated` et `exhaustive: false` évitent de présenter une page finie comme une liste exhaustive de toute la littérature. Les concepts partagés conservent `parent_pathologies` ; cette appartenance ne crée pas de lien scientifique.
 
-Le lancement demande jusqu’à 60 nœuds et trois liens de profondeur ; une expansion de nœud en demande jusqu’à 40 et l’analyse approfondie jusqu’à 80, à quatre liens. Ces plafonds ne garantissent pas un nombre de résultats : seuls les concepts et relations renvoyés et validés sont affichés. Le mode local conserve sa limite de 35 nœuds par recherche et ne vérifie pas les références externes. Les recherches complémentaires consomment des ressources et peuvent être répétées ; elles ne garantissent pas l’exhaustivité.
+Avant le lancement, le plafond initial est choisi parmi 50, 100, 150 (défaut), 250 et 500 nœuds, centres inclus. La découverte continue affiche ce choix directement ; les autres entrées présentent une étape de configuration avant tout appel IA. Le plan est fini : une à dix pages séquentielles de 50 concepts maximum, à quatre liens de profondeur. Chaque page reçoit les concepts déjà accumulés et le budget restant ; le client impose le plafond total même si le fournisseur le dépasse. La reprise redémarre à la page interrompue sans répéter les pages réussies. Le cœur clinique et les traitements sont explorés en premier, puis les mécanismes et les autres familles selon le plafond choisi. Pour le sujet demandé « syndrome néphrotique », ciclosporine et prednisolone sont des priorités de recherche, jamais des nœuds ou relations préinsérés. Le serveur vérifie ces termes et leur contexte à partir des sources ; les lacunes restent explicites. Une expansion de nœud demande jusqu’à 40 concepts et l’analyse approfondie jusqu’à 80 ; ces actions ultérieures peuvent dépasser le plafond initial. Ces plafonds ne garantissent pas un nombre de résultats : seuls les concepts et relations renvoyés et validés sont affichés. Le mode local respecte le budget de page au lieu du plafond caché de 35, sans vérifier les références externes. Un graphe plus grand prend davantage de temps et de crédits ; aucun mode ne garantit l’exhaustivité.
 
 Le mode Cloud utilise le transport durable existant (`ai-tool-jobs`). Détacher l’observation à la fermeture du composant n’annule pas une tâche serveur acceptée. La reprise conserve les résultats partiels et utilise de nouveaux espaces d’identifiants pour les nouvelles tentatives. Les références du mode local restent non vérifiées, puisque ce modèle ne consulte pas les sources publiques.
 
@@ -142,3 +142,29 @@ Le test `astra-pair-schema.test.ts` est également aligné sur les lots de quatr
 - Cliquer sur une sphère ou son étiquette déclenche un rapprochement de 900 ms avec décélération cubique, également sur une sélection répétée. La préférence de réduction des animations est respectée.
 - La navigation manuelle interrompt le mouvement. Le bouton Recentrer restitue la vue globale, ajustée à la profondeur et au format de l’écran. Les positions déplacées restent prioritaires.
 - Fichiers : `KnowledgeGraphExplorer.tsx`, `KnowledgeGraphScene.tsx`, `semanticLevels.ts`, `camera.ts`, `tests/knowledge-graph-depth.test.ts`.
+
+
+## Validation du plafond initial — 5 décembre 2026
+
+Validation locale : 665 tests automatisés réussis ; 25 contrôles Chromium réussis sur données synthétiques (aucun appel IA réel, aucune donnée patient), dont choix avant lancement, plafond global sur mobile et reprise à la page interrompue ; TypeScript graphe et continuité IA, ESLint ciblé, Deno check de deep-research-graph et build de production réussis. Le build conserve son avertissement existant de taille de certains bundles. La génération clinique réelle n’a pas été vérifiée pour ce changement.
+
+Fichiers modifiés pour ce correctif :
+
+- `src/pages/ContinuousDiscovery.tsx` : choix du plafond avant le lancement.
+- `src/components/cde/RadialRingsModal.tsx` : transmission du plafond et configuration des autres entrées.
+- `src/components/cde/knowledge-graph/InitialNodeLimit.tsx` : sélecteur partagé et explication du plafond.
+- `src/components/cde/knowledge-graph/useKnowledgeGraphSession.ts` : pages initiales successives et reprise.
+- `src/components/cde/knowledge-graph/KnowledgeGraphExplorer.tsx` : cinq niveaux visibles et plafond affiché.
+- `src/lib/knowledgeGraph/initialResearch.ts` : plan borné, priorités de recherche et plafond total.
+- `src/contexts/AIContext.tsx` : instructions de couverture en mode local.
+- `supabase/functions/deep-research-graph/handler.ts` : validation des priorités et instructions de recherche.
+- `supabase/functions/deep-research-graph/sources.ts` : requêtes bibliographiques ciblées.
+- `tests/knowledge-graph-initial-budget.test.ts` : budgets, priorités, continuité et conservation des arêtes.
+- `tests/knowledge-graph-research.test.ts` : priorités validées, sans insertion artificielle de traitement.
+- `tests/browser/knowledge-graph.tsx` : session initiale synthétique.
+- `scripts/check-knowledge-graph-browser.mjs` : plafond, sélection, reprise et visibilité des niveaux.
+- `docs/knowledge-graph-v2.md` : comportement, limites et vérifications.
+
+Ordre de livraison : mettre à jour la fonction Supabase `deep-research-graph`, puis publier le frontend en aperçu Vercel et vérifier le parcours connecté. La fonction est partagée par les déploiements existants. Aucune migration ni modification des droits n’est nécessaire. La nouvelle fonction reste compatible avec les requêtes antérieures. Retour arrière : rétablir les modules serveur précédents et le frontend précédent.
+
+La branche de travail part de la version de l’aperçu existant (PR 63, commit 3d8fdb1), qui comporte déjà les niveaux sémantiques, la caméra 3D et les parcours de connexion manuelle. Ces changements antérieurs ne sont pas fusionnés dans main. La publication de la nouvelle branche a été refusée par le contrôle automatique en attente d’autorisation explicite ; aucune mise à jour serveur ni mise en production n’a été effectuée pour ce correctif.

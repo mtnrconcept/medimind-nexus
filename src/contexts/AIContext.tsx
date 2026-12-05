@@ -120,6 +120,9 @@ export const AIProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                 '### INSTRUCTION:',
                 'Tu es un automate de traitement de données médicales.',
                 `TACHE: ${regEntry?.instruction || 'Extraire les données demandées.'}`,
+                ...(functionName === 'deep-research-graph' && body.research_focus ? [
+                    'research_focus oriente cette page. clinical_core couvre les manifestations, traitements usuels, causes et examens ; treatments recherche les principes actifs nommément. priority_terms sont des pistes à examiner, jamais une prescription ni une preuve. Complète les existing_nodes sans les dupliquer, en réutilisant leurs id. Respecte max_nodes pour cette page. Sans consultation des sources, toutes les relations restent unverified et aucune référence ne doit être inventée.',
+                ] : []),
                 ...(functionName === 'deep-research-graph' && body.connection_mode === 'existing' ? [
                     'Recherche uniquement les relations du concept topic avec les existing_nodes fournis. Retourne uniquement le nœud central avec son id existant, sans nouveau concept. Utilise les id exacts des existing_nodes pour les arêtes. Une absence de lien retourné ne prouve pas une absence de relation. Toutes les relations restent unverified sans consultation des sources.',
                 ] : []),

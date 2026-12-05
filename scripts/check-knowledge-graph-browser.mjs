@@ -53,6 +53,7 @@ const browserErrors = [];
 const passedChecks = [];
 const manualRequests = [];
 const bridgeRequests = [];
+const initialRequests = [];
 const recordPass = description => { passedChecks.push(description); console.log(`PASS: ${description}`); };
 const executablePath = process.env.GRAPH_BROWSER_EXECUTABLE
   || (existsSync(chromium.executablePath()) ? chromium.executablePath()
@@ -68,6 +69,23 @@ async function openHarness(query = '', viewport = { width: 1440, height: 1000 })
   await nextPage.route('**/*', route => {
     const url = new URL(route.request().url());
     if (url.origin === origin) return route.continue();
+    if (query.includes('session=initial') && url.href === 'http://localhost:1234/v1/chat/completions') {
+      if (route.request().method() === 'OPTIONS') return route.fulfill({ status: 204, headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*' } });
+      const message = route.request().postDataJSON().messages.find(message => message.role === 'user').content;
+      const request = JSON.parse(message.slice(message.indexOf('{'), message.lastIndexOf('}') + 1));
+      initialRequests.push(request);
+      if (query.includes('retry=1') && initialRequests.filter(item => item.research_focus === 'treatments').length === 1)
+        return route.fulfill({ status: 503, body: 'Synthetic coverage failure', headers: { 'Access-Control-Allow-Origin': '*' } });
+      const root = request.existing_nodes.find(node => node.is_root);
+      const names = request.research_focus === 'clinical_core' ? ['ciclosporine', 'prednisolone'] : [];
+      const nodes = Array.from({ length: request.max_nodes - 1 + (query.includes('overflow=1') ? 10 : 0) }, (_, index) => ({
+        id: `${request.research_focus}-${index}`, label: names[index] ?? `${request.research_focus} concept ${index}`, node_type: 'DRUG',
+      }));
+      return route.fulfill({ json: { choices: [{ message: { content: JSON.stringify({
+        nodes: [{ id: root.id, label: root.name, node_type: root.node_type }, ...nodes],
+        edges: nodes.map(node => ({ source_id: node.id, target_id: root.id, edge_type: 'ASSOCIATED_WITH' })),
+      }) } }] }, headers: { 'Access-Control-Allow-Origin': '*' } });
+    }
     if (query.includes('session=manual') && url.href === 'http://localhost:1234/v1/chat/completions') {
       const envelope = route.request().postDataJSON();
       const message = envelope.messages.find(message => message.role === 'user').content;
@@ -161,12 +179,14 @@ try {
   await waitForMode(levelsPage, '2d');
   assert.equal(await levelsPage.getByRole('checkbox', { name: 'Niveau 1 : Cœur du sujet' }).isChecked(), true);
   assert.equal(await levelsPage.getByRole('checkbox', { name: 'Niveau 2 : Liens cliniques directs' }).isChecked(), true);
-  assert.equal(await levelsPage.getByRole('checkbox', { name: 'Niveau 3 : Mécanismes et contexte' }).isChecked(), false);
+  assert.equal(await levelsPage.getByRole('checkbox', { name: 'Niveau 3 : Mécanismes et contexte' }).isChecked(), true);
+  assert.equal((await visibleCounts(levelsPage)).nodes, 50);
+  await levelsPage.getByRole('checkbox', { name: 'Niveau 3 : Mécanismes et contexte' }).uncheck();
   assert.ok((await visibleCounts(levelsPage)).nodes < 50);
   await levelsPage.getByRole('button', { name: 'Réinitialiser les filtres' }).click();
   assert.equal((await visibleCounts(levelsPage)).nodes, 50);
   await levelsPage.close();
-  recordPass('five semantic levels initially show the first two and filters reveal other nodes');
+  recordPass('all semantic levels are visible initially and explicit filters remain reversible');
 
   const draggable = page.getByRole('button', { name: 'Sélectionner Podocyte', exact: true });
   const beforeDrag = await draggable.getAttribute('transform');
@@ -333,6 +353,41 @@ try {
   assert.match(await geneRoot.locator('.kg-node-family').innerText(), /GENE/);
   recordPass('an explicit gene root takes precedence over a legacy ring-zero pathology');
   await geneRoot.close();
+
+  const initial = await openHarness('?session=initial&retry=1&webgl=off');
+  const budget = initial.getByLabel('Nombre maximal de nœuds au lancement');
+  assert.equal(await budget.inputValue(), '150');
+  assert.deepEqual(await budget.locator('option').evaluateAll(options => options.map(option => option.value)), ['50', '100', '150', '250', '500']);
+  assert.equal(initialRequests.length, 0, 'No research starts before the user configures the limit');
+  await initial.getByRole('button', { name: 'Lancer l’exploration', exact: true }).click();
+  await initial.getByRole('alert').waitFor();
+  assert.equal((await initial.evaluate(() => window.__knowledgeGraphHarness.manualGraph)).knowledge_graph.nodes.length, 50);
+  await initial.getByRole('button', { name: 'Réessayer', exact: true }).click();
+  await initial.waitForFunction(() => document.querySelector('button[aria-label="Ajouter un nœud"]')?.disabled === false && !document.querySelector('[role="alert"]'));
+  assert.deepEqual(initialRequests.map(request => request.research_focus), ['clinical_core', 'treatments', 'treatments', 'mechanisms']);
+  assert.equal(initialRequests.at(-1).existing_nodes.length, 99);
+  assert.equal(initialRequests[0].max_nodes, 50, 'Local generation must not silently clamp the page to 35');
+  const initialGraph = (await initial.evaluate(() => window.__knowledgeGraphHarness.manualGraph)).knowledge_graph;
+  assert.equal(initialGraph.nodes.length, 148);
+  assert.equal((await visibleCounts(initial)).nodes, 148);
+  assert.ok(['ciclosporine', 'prednisolone'].every(name => initialGraph.nodes.some(node => node.name === name)));
+  await snapshot(initial, 'knowledge-graph-initial-budget');
+  await initial.close();
+  recordPass('initial budget is chosen before research; coverage continues across pages and retry preserves successful pages and treatment concepts');
+
+  const capped = await openHarness('?session=initial&overflow=1&webgl=off', { width: 390, height: 844 });
+  await capped.getByLabel('Nombre maximal de nœuds au lancement').selectOption('50');
+  await assertNoOverflow(capped);
+  const requestsBeforeCap = initialRequests.length;
+  await capped.getByRole('button', { name: 'Lancer l’exploration', exact: true }).click();
+  await capped.waitForFunction(() => window.__knowledgeGraphHarness.manualGraph?.knowledge_graph.nodes.length === 50 && !document.querySelector('.kg-progress'));
+  assert.equal(initialRequests.length, requestsBeforeCap + 1);
+  assert.equal((await visibleCounts(capped)).nodes, 50);
+  const cappedGraph = (await capped.evaluate(() => window.__knowledgeGraphHarness.manualGraph)).knowledge_graph;
+  assert.ok(cappedGraph.edges.every(edge => cappedGraph.nodes.some(node => node.id === edge.source) && cappedGraph.nodes.some(node => node.id === edge.target)));
+  await assertNoOverflow(capped);
+  await capped.close();
+  recordPass('mobile initial selection enforces the total cap even when the provider returns too many nodes');
 
   const manual = await openHarness('?session=manual&dataset=dense&webgl=off');
   await waitForMode(manual, '2d');

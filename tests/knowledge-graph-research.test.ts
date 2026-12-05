@@ -22,6 +22,31 @@ function services(graph: Record<string, unknown>): ResearchServices {
   };
 }
 
+test('initial clinical coverage passes validated priorities to the model without inserting treatments', async () => {
+  const deps = services({ nodes: [node('c0', 'Maladie exemple', 'PATHOLOGY')], edges: [] });
+  const prompts: Record<string, unknown>[] = [];
+  deps.callAI = async (system, prompt) => {
+    assert.match(system, /principes actifs/);
+    prompts.push(JSON.parse(prompt));
+    return { text: JSON.stringify({ nodes: [node('c0', 'Maladie exemple', 'PATHOLOGY')], edges: [] }), model: 'test', provider: 'stub' };
+  };
+  const data = await (await handleResearchRequest(request({ include_web: false, research_focus: 'clinical_core',
+    priority_terms: ['ciclosporine', 'prednisolone'] }), deps)).json();
+  assert.equal(prompts[0].research_focus, 'clinical_core');
+  assert.deepEqual(prompts[0].priority_terms, ['ciclosporine', 'prednisolone']);
+  assert.equal(data.nodes.length, 1);
+  assert.deepEqual(data.edges, []);
+});
+
+test('invalid research focus and unbounded priorities are rejected before a model call', async () => {
+  const deps = services({});
+  deps.callAI = async () => { assert.fail('Invalid coverage request reached provider'); };
+  for (const extra of [{ research_focus: 'invented' }, { priority_terms: 'prednisolone' },
+    { priority_terms: Array.from({ length: 13 }, () => 'concept') }, { priority_terms: [''] }]) {
+    assert.equal((await handleResearchRequest(request(extra), deps)).status, 400);
+  }
+});
+
 test('manual connection mode only returns cited focus-to-existing links and never grows a new graph', async () => {
   const graph = { nodes: [node('manual', 'NPHS1', 'GENE'), node('foreign', 'Autre concept', 'DRUG')],
     edges: [link('manual', 'root'), link('manual', 'protein', 'ENCODES'), link('foreign', 'root', 'TREATS'), link('root', 'protein')] };

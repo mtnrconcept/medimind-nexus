@@ -6,6 +6,8 @@ import '@/index.css';
 import { AIProvider } from '@/contexts/AIContext';
 import { useKnowledgeGraphSession } from '@/components/cde/knowledge-graph/useKnowledgeGraphSession';
 import type { ResearchGraphData } from '@/lib/knowledgeGraph/researchStream';
+import { InitialNodeLimit } from '@/components/cde/knowledge-graph/InitialNodeLimit';
+import { DEFAULT_INITIAL_NODES } from '@/lib/knowledgeGraph/initialResearch';
 
 type ViewState = Parameters<NonNullable<ComponentProps<typeof KnowledgeGraphExplorer>['onSave']>>[0];
 
@@ -21,7 +23,7 @@ declare global {
 
 window.__knowledgeGraphHarness = { actions: [], savedView: null };
 const parameters = new URLSearchParams(window.location.search);
-if (parameters.get('session') === 'manual') localStorage.setItem('medimind_llm_mode', 'local');
+if (['manual', 'initial'].includes(parameters.get('session') ?? '')) localStorage.setItem('medimind_llm_mode', 'local');
 
 // Test-only capability simulation. No production module is modified.
 if (parameters.get('webgl') === 'off') {
@@ -89,4 +91,18 @@ function ManualSessionHarness() {
       onSave={view => { window.__knowledgeGraphHarness.savedView = view; }} initialViewState={{ mode: '2d' }} /></div></main>;
 }
 
-createRoot(document.getElementById('root')!).render(parameters.get('session') === 'manual' ? <AIProvider><ManualSessionHarness /></AIProvider> : <Harness />);
+function InitialSessionHarness() {
+  const [limit, setLimit] = useState(DEFAULT_INITIAL_NODES);
+  const [started, setStarted] = useState(false);
+  const session = useKnowledgeGraphSession({ isOpen: started, pathologies: ['syndrome néphrotique'], initialMaxNodes: limit });
+  window.__knowledgeGraphHarness.manualGraph = session.data;
+  return <main style={{ height: '100dvh' }}><div data-testid="synthetic-fixture-banner">Session synthétique · Aucun appel IA réel</div>
+    {started ? <div style={{ height: 'calc(100dvh - 24px)' }}><KnowledgeGraphExplorer data={session.data} isLoading={session.isLoading}
+      error={session.error} progressMessage={session.progressMessage} onRetry={session.retry} initialViewState={{ mode: '2d' }}
+      onAddNode={session.addManualNode} /></div>
+      : <div className="p-8"><InitialNodeLimit value={limit} onChange={setLimit} /><button onClick={() => setStarted(true)}>Lancer l’exploration</button></div>}
+  </main>;
+}
+
+createRoot(document.getElementById('root')!).render(parameters.get('session') === 'manual' ? <AIProvider><ManualSessionHarness /></AIProvider>
+  : parameters.get('session') === 'initial' ? <AIProvider><InitialSessionHarness /></AIProvider> : <Harness />);
