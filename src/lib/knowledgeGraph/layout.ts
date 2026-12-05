@@ -22,6 +22,7 @@ export interface ConstellationLayout {
   groups: Constellation[];
   positions: Map<string, Point3>;
   bounds: { width: number; height: number };
+  rings?: Array<{ level: number; radius: number }>;
 }
 
 // Stable semantic sectors: filtering and streamed additions never shuffle families.

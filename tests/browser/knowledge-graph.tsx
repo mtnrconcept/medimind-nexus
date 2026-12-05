@@ -58,7 +58,7 @@ export function Harness() {
         progressMessage="Chargement synthétique : aucun appel réseau."
         error={parameters.get('state') === 'error' ? 'Erreur synthétique : données existantes conservées.' : undefined}
         onRetry={() => record('retry')}
-        initialViewState={restoredView}
+        initialViewState={restoredView ?? (parameters.get('default-levels') === '1' ? undefined : { levels: [0, 1, 2, 3, 4, 5] })}
         onExpandNode={selected => record(`expand:${selected.id}`)}
         onDeepAnalysis={() => record('deep-analysis')}
         onClose={() => { record('close'); setClosed(true); }}

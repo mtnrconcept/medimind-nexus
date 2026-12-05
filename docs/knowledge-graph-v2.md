@@ -2,7 +2,11 @@
 
 ## Comportement
 
-Le radial utilise désormais une scène Three.js organisée en constellations sémantiques. La vue de secours SVG conserve le même graphe, les mêmes filtres et les mêmes détails. L’interface est dynamique : aucun catalogue néphrotique ni relation médicale de démonstration n’est embarqué dans les composants de production.
+Le radial utilise une scène Three.js en cinq niveaux autour du centre. La vue de secours SVG conserve le même graphe, les mêmes filtres et les mêmes détails. L’interface est dynamique : aucun catalogue néphrotique ni relation médicale de démonstration n’est embarqué dans les composants de production.
+
+Les niveaux 1 et 2 sont visibles à l’ouverture ; les niveaux 3 à 5 et les concepts sans chemin connu peuvent être activés dans les filtres. Le classement est une heuristique de navigation calculée sur les relations présentes : les manifestations et mesures directement identifiées par un prédicat approprié sont classées au niveau 1, les liens cliniques directs au niveau 2, les concepts anatomiques, génétiques, moléculaires et mécanistiques directs ainsi que les chemins de deux liens au niveau 3, les chemins de trois liens au niveau 4 et les chemins plus longs au niveau 5. Les concepts classés dans la famille recherche reliés directement sont placés au niveau 5. Les nœuds isolés ne sont attribués à aucun niveau. Le plus court chemin connu détermine la distance ; des chemins supplémentaires restent visibles. Le classement ne constitue ni une validation clinique ni une mesure de la qualité des preuves.
+
+Maintenir un nœud puis le faire glisser modifie uniquement sa position visuelle en 2D ou 3D ; les relations suivent leurs extrémités. La position et les niveaux affichés sont inclus dans l’état de vue sauvegardé, sans modifier les données ou les preuves. Un changement explicite de centre réinitialise les positions manuelles pour recalculer les cercles. Les anciennes vues sans ces champs restent lisibles.
 
 Les étiquettes principales évitent les recouvrements dans la vue d’ensemble ; la vue 3D ajuste leur visibilité au cadrage. Un nœud reste toujours consultable par sélection et par recherche, même lorsque son étiquette est masquée.
 

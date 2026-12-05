@@ -130,6 +130,37 @@ try {
   await snapshot(page, 'knowledge-graph-desktop-2d');
   recordPass('isolated synthetic graph mounts without a patient session or AI request');
 
+  const levelsPage = await openHarness('?webgl=off&default-levels=1');
+  await waitForMode(levelsPage, '2d');
+  assert.equal(await levelsPage.getByRole('checkbox', { name: 'Niveau 1 : Cœur du sujet' }).isChecked(), true);
+  assert.equal(await levelsPage.getByRole('checkbox', { name: 'Niveau 2 : Liens cliniques directs' }).isChecked(), true);
+  assert.equal(await levelsPage.getByRole('checkbox', { name: 'Niveau 3 : Mécanismes et contexte' }).isChecked(), false);
+  assert.ok((await visibleCounts(levelsPage)).nodes < 50);
+  await levelsPage.getByRole('button', { name: 'Réinitialiser les filtres' }).click();
+  assert.equal((await visibleCounts(levelsPage)).nodes, 50);
+  await levelsPage.close();
+  recordPass('five semantic levels initially show the first two and filters reveal other nodes');
+
+  const draggable = page.getByRole('button', { name: 'Sélectionner Podocyte', exact: true });
+  const beforeDrag = await draggable.getAttribute('transform');
+  const pathsBefore = await page.locator('.kg-svg-edge-hit').evaluateAll(paths => paths.map(path => path.getAttribute('d')));
+  const nodeBox = await draggable.locator('circle').last().boundingBox();
+  await page.mouse.move(nodeBox.x + nodeBox.width / 2, nodeBox.y + nodeBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(nodeBox.x + nodeBox.width / 2 + 80, nodeBox.y + nodeBox.height / 2 + 40, { steps: 5 });
+  await page.mouse.up();
+  assert.notEqual(await draggable.getAttribute('transform'), beforeDrag);
+  const pathsAfter = await page.locator('.kg-svg-edge-hit').evaluateAll(paths => paths.map(path => path.getAttribute('d')));
+  assert.ok(pathsAfter.some((path, index) => path !== pathsBefore[index]), 'Connected lines must follow the moved node');
+  assert.deepEqual(await visibleCounts(page), { nodes: 50, edges: 51 });
+  await page.getByRole('button', { name: 'Sauvegarder le graphe', exact: true }).click();
+  assert.ok((await page.evaluate(() => window.__knowledgeGraphHarness.savedView)).positions.podocyte);
+  const movedTransform = await draggable.getAttribute('transform');
+  await page.getByRole('button', { name: 'Charger un graphe', exact: true }).click();
+  await page.waitForFunction(expected => document.querySelector('[aria-label="Sélectionner Podocyte"]')?.getAttribute('transform') === expected, movedTransform);
+  await page.evaluate(() => { window.__knowledgeGraphHarness.actions = []; });
+  recordPass('dragging a 2D node moves its relations and saves its manual position');
+
   // The same fixture verifies capability absence rather than hiding a WebGL crash.
   assert.equal(await page.locator('canvas').count(), 0, 'WebGL-disabled mode must render an accessible fallback.');
   assert.ok(await page.locator('svg').count() > 0, 'The fallback must include the graph, not only an error message.');
@@ -178,10 +209,10 @@ try {
   assert.deepEqual(await visibleCounts(page), { nodes: 50, edges: 51 });
   recordPass('family and evidence filters operate independently and reset without data loss');
 
-  const treatmentFamily = page.getByRole('button', { name: 'Explorer la famille Traitements', exact: true });
+  const treatmentFamily = page.getByRole('checkbox', { name: 'Famille : Traitements', exact: true });
   await treatmentFamily.focus();
   await treatmentFamily.press('Space');
-  assert.equal((await visibleCounts(page)).nodes, 7, 'Keyboard family selection keeps its six concepts and the center.');
+  assert.equal((await visibleCounts(page)).nodes, 44, 'Keyboard family filtering hides its six concepts.');
   await page.getByRole('button', { name: 'Réinitialiser les filtres', exact: true }).click();
   recordPass('semantic family groups can be selected using the keyboard');
 
@@ -287,6 +318,14 @@ try {
   await snapshot(three, 'knowledge-graph-desktop-3d');
   await centralLabel.click();
   assert.match(await three.locator('.kg-node-family').innerText(), /PATHOLOGY/);
+  const labelBounds = await centralLabel.boundingBox();
+  await three.mouse.move(labelBounds.x + labelBounds.width / 2, labelBounds.y + labelBounds.height / 2);
+  await three.mouse.down();
+  await three.mouse.move(labelBounds.x + labelBounds.width / 2 + 70, labelBounds.y + labelBounds.height / 2 + 25, { steps: 6 });
+  await three.mouse.up();
+  await three.getByRole('button', { name: 'Sauvegarder le graphe', exact: true }).click();
+  const positions3d = (await three.evaluate(() => window.__knowledgeGraphHarness.savedView)).positions;
+  assert.ok(Object.keys(positions3d).length > 0, 'Dragging a 3D label saves a new position');
   await three.getByRole('button', { name: 'Passer en vue 2D', exact: true }).click();
   await waitForMode(three, '2d');
   assert.deepEqual(await visibleCounts(three), { nodes: 50, edges: 51 });
