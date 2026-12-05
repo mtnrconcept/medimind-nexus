@@ -55,6 +55,7 @@ const relationLabels: Record<string, string> = {
   PREVENTS: 'Peut prévenir', SIDE_EFFECT: 'Effet indésirable possible', DRUG_INTERACTION: 'Interaction médicamenteuse',
   INTERACTS_WITH: 'Interagit avec', INTERACTS: 'Interagit avec', INCREASES_EXPOSURE: 'Peut augmenter l’exposition à',
   DECREASES_EXPOSURE: 'Peut diminuer l’exposition à', CONTRAINDICATED_IF: 'Contre-indication selon le contexte',
+  CAUTION_IF: 'Précaution en cas de', DOSE_ADJUSTMENT_IF: 'Adaptation posologique en cas de',
   CONTRAINDICATION: 'Contre-indication selon le contexte', MONITORED_BY: 'Surveillé par', MONITOR_WITH: 'Surveillé par',
   DIAGNOSED_BY: 'Exploré par', ASSESSED_BY: 'Évalué par', ETIOLOGY_INVESTIGATED_BY: 'Cause recherchée par',
   ENCODES: 'Code pour', EXPRESSED_IN: 'Exprimé dans', PART_OF: 'Fait partie de', LOCATED_IN: 'Situé dans',
@@ -62,7 +63,11 @@ const relationLabels: Record<string, string> = {
   RISK_FACTOR_FOR: 'Facteur de risque de', DIFFERENTIAL_OF: 'Diagnostic différentiel de', STUDIED_FOR: 'Étudié dans',
   ASSOCIATED_RISK: 'Risque associé', CORRELATES_WITH: 'Corrélé à', MEASURES: 'Mesure',
 };
-const labelRelation = (edge: KnowledgeEdge) => relationLabels[edge.relationship.toUpperCase()] ?? edge.relationship.replace(/_/g, ' ').toLocaleLowerCase('fr');
+const labelRelation = (edge: KnowledgeEdge) => {
+  if (['CONTRAINDICATION', 'CONTRAINDICATED_IF'].includes(edge.relationship.toUpperCase()) &&
+      (edge.qualifier !== 'established' || !edge.context)) return 'Contre-indication à vérifier';
+  return relationLabels[edge.relationship.toUpperCase()] ?? edge.relationship.replace(/_/g, ' ').toLocaleLowerCase('fr');
+};
 const normalizeText = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '').toLocaleLowerCase('fr').trim();
 const familyConfig = (family: GraphFamily) => GRAPH_FAMILIES.find(item => item.id === family)!;
 const qualifierLabel = (qualifier: EdgeQualifier) => QUALIFIERS.find(item => item.id === qualifier)?.label ?? 'À vérifier';
@@ -280,7 +285,7 @@ export function KnowledgeGraphExplorer({ data, title = 'Graphe de connaissances'
           <h3>Orienter la recherche</h3>
           <label htmlFor={`${addNodeId}-name`}>Nom du concept</label><input id={`${addNodeId}-name`} required maxLength={200} autoFocus value={manualName} disabled={isLoading} onChange={event => setManualName(event.target.value)} placeholder="Ex. : néphrine" />
           <label htmlFor={`${addNodeId}-type`}>Type de concept</label><select id={`${addNodeId}-type`} value={manualType} disabled={isLoading} onChange={event => setManualType(event.target.value)}>{MANUAL_NODE_TYPES.map(([type, label]) => <option key={type} value={type}>{label}</option>)}</select>
-          <p>Les liens seront recherchés automatiquement avec les {graph.nodes.length} concepts du graphe, y compris ceux masqués par les filtres. Sans lien direct, une seconde recherche cherchera des intermédiaires reliés au graphe, jusqu’à trois liens. Seuls les chemins complets seront ajoutés ; les hypothèses resteront identifiées comme telles.</p>
+          <p>La recherche explore les liens directs et indirects avec le sujet du graphe, y compris via les concepts masqués. Elle recherche les traitements, précautions, symptômes et complications pertinents. Chaque chemin ajouté rejoint un concept existant en quatre liens au maximum.</p>
           <p className="kg-muted">{2 * Math.ceil(graph.nodes.length / MANUAL_BATCH_SIZE)} groupe(s) de recherche au maximum. Cette action utilise l’IA et peut consommer des crédits. Un concept déjà présent sera réutilisé.</p>
           {graph.nodes.length > MAX_MANUAL_TARGETS && <p role="alert">La recherche automatique accepte un graphe de {MAX_MANUAL_TARGETS} concepts au maximum.</p>}
           {manualError && <p role="alert" className="kg-form-error">{manualError}</p>}

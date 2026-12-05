@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { asResearchGraph, ResearchPageAccumulator } from '../src/lib/knowledgeGraph/researchStream.ts';
-import { prepareManualNode, manualConnectionRequests, manualBridgeRequests, needsManualBridge, ManualBridgePage, filterConnectionEvent } from '../src/lib/knowledgeGraph/manualNode.ts';
+import { prepareManualNode, manualConnectionRequests, ManualBridgePage, filterConnectionEvent } from '../src/lib/knowledgeGraph/manualNode.ts';
 
 const base = () => asResearchGraph({ nodes: [{ id: 'root', name: 'Sujet', node_type: 'PATHOLOGY', is_root: true }], edges: [] });
 test('manual concepts remain disconnected until a real result arrives and identities keep kinds separate', () => {
@@ -21,7 +21,7 @@ test('manual concepts remain disconnected until a real result arrives and identi
 test('connection requests cover every initial target once, preserve focus and never recurse into discoveries', () => {
   const input = asResearchGraph({ nodes: Array.from({ length: 230 }, (_, i) => ({ id: `n${i}`, name: `Concept ${i}`, node_type: 'MOLECULE' })), edges: [] });
   const added = prepareManualNode(input, 'Nouveau concept', 'DRUG', 'manual');
-  const requests = manualConnectionRequests(added.data, added.node.id);
+  const requests = manualConnectionRequests(added.data, added.node.id).filter(page => page.connection_mode === 'existing');
   assert.equal(requests.length, 3);
   const targets = requests.flatMap(page => page.existing_nodes.filter(n => n.id !== 'manual').map(n => n.id));
   assert.equal(new Set(targets).size, 230);
@@ -48,22 +48,27 @@ test('client keeps manual nodes and rejects foreign concepts and unrelated auto-
 });
 
 
-test('second phase freezes original targets and is required only without a focus-to-target link', () => {
-  const added = prepareManualNode(base(), 'Concept ajouté', 'ORGAN', 'manual');
-  const direct = manualConnectionRequests(added.data, 'manual');
-  const bridges = manualBridgeRequests(direct);
-  assert.ok(needsManualBridge(added.data, 'manual', bridges));
-  assert.deepEqual(bridges[0].existing_nodes, direct[0].existing_nodes);
-  assert.equal(bridges[0].max_depth, 3);
-  assert.equal(bridges[0].max_nodes, 25);
-  const linked = asResearchGraph({ ...added.data, knowledge_graph: { ...added.data.knowledge_graph,
-    edges: [{ source: 'root', target: 'manual', relationship: 'ASSOCIATED_WITH' }] } });
-  assert.equal(needsManualBridge(linked, 'manual', bridges), false);
+test('a known direct link still schedules clinical bridges with the root included in every group', () => {
+  const nodes = [{ id: 'root', name: 'Syndrome néphrotique', node_type: 'PATHOLOGY', is_root: true },
+    { id: 'manual', name: 'Varicelle', node_type: 'PATHOLOGY' },
+    ...Array.from({ length: 105 }, (_, i) => ({ id: 'n' + i, name: 'Concept ' + i, node_type: 'SIGN' })),
+    { id: 'unrelated', name: 'Sujet isolé', node_type: 'SIGN' }];
+  const linked = asResearchGraph({ nodes, edges: nodes.slice(1, -1).map(node => ({
+    source: 'root', target: node.id, relationship: 'ASSOCIATED_WITH' })) });
+  const pages = manualConnectionRequests(linked, 'manual');
+  assert.deepEqual(pages.map(page => page.connection_mode), ['existing', 'existing', 'bridges', 'bridges']);
+  assert.ok(pages.every(page => !page.existing_nodes.some(node => node.id === 'unrelated')));
+  for (const page of pages.slice(2)) {
+    assert.equal(page.existing_nodes[1].id, 'root');
+    assert.equal(page.existing_nodes[1].is_root, true);
+    assert.equal(page.max_depth, 4);
+    assert.equal(page.max_nodes, 25);
+  }
 });
 
 test('bridge stream buffers concepts and publishes only a complete path, preserving uncertain evidence', () => {
   const added = prepareManualNode(base(), 'Concept ajouté', 'ORGAN', 'manual');
-  const request = manualBridgeRequests(manualConnectionRequests(added.data, 'manual'))[0];
+  const request = manualConnectionRequests(added.data, 'manual')[1];
   const page = new ManualBridgePage(added.data, request, 'buffer');
   const accumulator = new ResearchPageAccumulator(added.data, 'outer', 'manual');
   for (const node of [{ id: 'c0', name: 'Concept ajouté', node_type: 'ORGAN', ring: 0 },
@@ -87,7 +92,7 @@ test('bridge stream buffers concepts and publishes only a complete path, preserv
 
 test('an interrupted or disconnected bridge page never publishes an isolated branch', () => {
   const added = prepareManualNode(base(), 'Concept ajouté', 'ORGAN', 'manual');
-  const page = new ManualBridgePage(added.data, manualBridgeRequests(manualConnectionRequests(added.data, 'manual'))[0], 'buffer');
+  const page = new ManualBridgePage(added.data, manualConnectionRequests(added.data, 'manual')[1], 'buffer');
   const result = page.accept({ nodes: [{ id: 'spur', name: 'Tissu', node_type: 'TISSUE' }],
     edges: [{ source_id: 'manual', target_id: 'spur', edge_type: 'PART_OF' }], research_status: 'partial' });
   assert.deepEqual(result.nodes, []);
@@ -103,5 +108,5 @@ test('re-exploring an old isolated manual branch targets the original graph inst
     edges: [{ source: 'manual', target: 'anatomy', relationship: 'PART_OF' }] } });
   const requests = manualConnectionRequests(old, 'manual');
   assert.deepEqual(requests[0].existing_nodes.map(node => node.id), ['manual', 'root']);
-  assert.ok(needsManualBridge(old, 'manual', requests));
+  assert.deepEqual(requests[1].existing_nodes, requests[0].existing_nodes);
 });

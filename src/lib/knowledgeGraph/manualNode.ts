@@ -14,8 +14,8 @@ export const MAX_MANUAL_TARGETS = 1000;
 export const MANUAL_BATCH_SIZE = 100;
 export interface ManualNodeInput { name: string; nodeType: string }
 export interface ManualConnectionRequest extends Record<string, unknown> {
-  topic: string; topic_type: string; connection_mode: 'existing' | 'bridges'; max_nodes: number;
-  existing_nodes: Array<{ id: string; name: string; node_type: string; canonical_id?: string; family: string }>;
+  topic: string; topic_type: string; connection_mode: 'existing' | 'bridges'; max_nodes: number; max_depth: number;
+  existing_nodes: Array<{ id: string; name: string; node_type: string; canonical_id?: string; family: string; is_root?: boolean }>;
 }
 
 export function prepareManualNode(data: ResearchGraphData, name: string, nodeType: string, id: string): { data: ResearchGraphData; node: KnowledgeNode } {
@@ -35,24 +35,33 @@ export function prepareManualNode(data: ResearchGraphData, name: string, nodeTyp
   } }) };
 }
 
-/** Freeze the target list before research. One bounded page per 100 concepts; no recursive generation. */
+/** Freeze the target list before research. Two bounded phases in groups of 100 concepts; no recursive generation. */
 export function manualConnectionRequests(data: ResearchGraphData, focusId: string): ManualConnectionRequest[] {
   const focus = data.knowledge_graph.nodes.find(node => node.id === focusId);
   if (!focus) throw new Error('Le concept à relier est absent du graphe.');
   const graph = data.knowledge_graph;
   // An old isolated expansion must not satisfy itself by linking to its own anatomy.
-  const rooted = new Set(graph.root_ids.flatMap(id => [...getGraphDistances(graph, id).keys()]));
-  const targets = graph.nodes.filter(node => node.id !== focusId && (!rooted.size || rooted.has(focusId) || rooted.has(node.id)))
+  const rootGraph = graph.root_ids.includes(focusId) ? graph : { ...graph,
+    edges: graph.edges.filter(edge => edge.source !== focusId && edge.target !== focusId) };
+  const rooted = new Set(graph.root_ids.flatMap(id => [...getGraphDistances(rootGraph, id).keys()]));
+  const targets = graph.nodes.filter(node => node.id !== focusId && (!rooted.size || rooted.has(node.id)))
     .sort((a, b) => Number(b.is_root) - Number(a.is_root));
   if (targets.length > MAX_MANUAL_TARGETS) throw new Error(`La recherche automatique accepte ${MAX_MANUAL_TARGETS} concepts au maximum. Utilisez un graphe plus restreint.`);
   if ([focus, ...targets].some(node => [node.id, node.name, node.node_type, node.canonical_id ?? 'local'].some(value => value.length > 200 || /\p{Cc}/u.test(value)))) throw new Error('Un concept comporte un nom ou un identifiant trop long pour être recherché. Corrigez le graphe avant de continuer.');
-  const context = (node: KnowledgeNode) => ({ id: node.id, name: node.name, node_type: node.node_type, canonical_id: node.canonical_id, family: node.family });
-  return Array.from({ length: Math.ceil(targets.length / MANUAL_BATCH_SIZE) }, (_, index) => ({
+  const context = (node: KnowledgeNode) => ({ id: node.id, name: node.name, node_type: node.node_type, canonical_id: node.canonical_id, family: node.family, ...(graph.root_ids.includes(node.id) ? { is_root: true } : {}) });
+  const direct: ManualConnectionRequest[] = Array.from({ length: Math.ceil(targets.length / MANUAL_BATCH_SIZE) }, (_, index) => ({
     topic: focus.name, topic_type: focus.node_type, connection_mode: 'existing', max_nodes: 1,
     max_depth: 1, include_pubmed: true, include_fda: true, include_web: true, streaming: true,
     ...(focus.entity_kind === 'drug' ? { medication: focus.name } : {}),
     existing_nodes: [focus, ...targets.slice(index * MANUAL_BATCH_SIZE, (index + 1) * MANUAL_BATCH_SIZE)].map(context),
   }));
+  const roots = targets.filter(node => graph.root_ids.includes(node.id)).slice(0, 12).map(context);
+  const pinned = new Set(roots.map(node => node.id));
+  const bridges: ManualConnectionRequest[] = direct.map(page => ({
+    ...page, connection_mode: 'bridges', max_nodes: 25, max_depth: 4,
+    existing_nodes: [context(focus), ...roots, ...page.existing_nodes.slice(1).filter(node => !pinned.has(node.id))],
+  }));
+  return [...direct, ...bridges];
 }
 
 /** Defence for older/local providers: only accept edges between the explicit focus and this target snapshot. */
@@ -80,26 +89,15 @@ export function filterConnectionEvent(event: Record<string, unknown>, request: M
 }
 
 
-/** Frozen targets are reused in the second phase; discoveries never trigger recursive research. */
-export function manualBridgeRequests(requests: ManualConnectionRequest[]): ManualConnectionRequest[] {
-  return requests.map(request => ({ ...request, connection_mode: 'bridges', max_nodes: 25, max_depth: 3 }));
-}
-
-export function needsManualBridge(data: ResearchGraphData, focusId: string, requests: ManualConnectionRequest[]): boolean {
-  const targets = new Set(requests.flatMap(request => request.existing_nodes.slice(1).map(node => node.id)));
-  return !data.knowledge_graph.edges.some(edge =>
-    edge.source === focusId && targets.has(edge.target) || edge.target === focusId && targets.has(edge.source));
-}
-
 /** Buffer a bridge page until both ends arrive. Never stream an isolated branch into the graph. */
 export class ManualBridgePage {
   private accumulator: ResearchPageAccumulator;
   private existingIds: Set<string>;
-  private existingEdges: Set<string>;
   constructor(base: ResearchGraphData, private request: ManualConnectionRequest, scope: string) {
-    this.accumulator = new ResearchPageAccumulator(base, scope, request.existing_nodes[0].id);
+    // Validate this page's proposed paths independently of unrelated edges in the saved graph.
+    const anchors = { ...base, knowledge_graph: { ...base.knowledge_graph, edges: [] } };
+    this.accumulator = new ResearchPageAccumulator(anchors, scope, request.existing_nodes[0].id);
     this.existingIds = new Set(base.knowledge_graph.nodes.map(node => node.id));
-    this.existingEdges = new Set(base.knowledge_graph.edges.map(edge => edge.id));
   }
   accept(event: Record<string, unknown>): Record<string, unknown> {
     this.accumulator.accept(event);
@@ -108,8 +106,9 @@ export class ManualBridgePage {
     }
     const data = this.accumulator.snapshot(true), graph = data.knowledge_graph;
     const paths = selectBridgePaths(graph.edges, this.request.existing_nodes[0].id,
-      new Set(this.request.existing_nodes.slice(1).map(node => node.id)), 3);
-    const edges = graph.edges.filter((edge, index) => paths.edgeIndices.has(index) && !this.existingEdges.has(edge.id));
+      new Set(this.request.existing_nodes.slice(1).map(node => node.id)), this.request.max_depth,
+      new Set(this.request.existing_nodes.filter(node => node.is_root).map(node => node.id)));
+    const edges = graph.edges.filter((edge, index) => paths.edgeIndices.has(index));
     const limitations = [...data.research.limitations];
     if (!edges.length) limitations.push('Aucun chemin vers le graphe existant trouvé dans cette recherche. Cela ne prouve pas une absence de relation.');
     if (paths.truncated) limitations.push('Recherche de chemins partielle : limite de calcul atteinte.');

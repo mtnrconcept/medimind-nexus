@@ -82,7 +82,7 @@ async function openHarness(query = '', viewport = { width: 1440, height: 1000 })
               { id: 'spur', label: 'Anatomie isolée synthétique', node_type: 'TISSUE' }] : [])],
           edges: bridge ? [{ source_id: 'bridge', target_id: focus.id, edge_type: 'ASSOCIATED_WITH' },
             { source_id: target.id, target_id: 'bridge', edge_type: 'ASSOCIATED_WITH' },
-            { source_id: focus.id, target_id: 'spur', edge_type: 'PART_OF' }] : [],
+            { source_id: focus.id, target_id: 'spur', edge_type: 'PART_OF' }] : [{ source_id: focus.id, target_id: target.id, edge_type: 'ASSOCIATED_WITH' }],
         }) } }] }, headers: { 'Access-Control-Allow-Origin': '*' } });
       }
       manualRequests.push(request);
@@ -345,7 +345,7 @@ try {
   assert.equal((await manual.evaluate(() => window.__knowledgeGraphHarness.manualGraph)).knowledge_graph.nodes.length, 231);
   await manual.getByRole('button', { name: 'Réessayer', exact: true }).click();
   await manual.waitForFunction(() => document.querySelector('button[aria-label="Ajouter un nœud"]')?.disabled === false && !document.querySelector('[role="alert"]'));
-  assert.equal(manualRequests.length, 4);
+  assert.deepEqual(manualRequests.map(request => request.connection_mode), ['existing', 'existing', 'existing', 'existing', 'bridges', 'bridges', 'bridges']);
   assert.deepEqual(manualRequests[1].existing_nodes, manualRequests[2].existing_nodes, 'Retry must resume the failed batch');
   assert.notDeepEqual(manualRequests[0].existing_nodes, manualRequests[2].existing_nodes, 'Successful paid batches must not repeat');
   const manualGraph = (await manual.evaluate(() => window.__knowledgeGraphHarness.manualGraph)).knowledge_graph;
@@ -370,11 +370,11 @@ try {
   assert.deepEqual(bridgeRequests[0].existing_nodes, bridgeRequests[1].existing_nodes);
   const bridgeGraph = (await bridgeSession.evaluate(() => window.__knowledgeGraphHarness.manualGraph)).knowledge_graph;
   assert.equal(bridgeGraph.nodes.length, beforeBridge.nodes.length + 2);
-  assert.equal(bridgeGraph.edges.length, beforeBridge.edges.length + 2);
+  assert.equal(bridgeGraph.edges.length, beforeBridge.edges.length + 3);
   assert.ok(!bridgeGraph.nodes.some(node => node.name === 'Anatomie isolée synthétique'));
   assert.ok(bridgeGraph.edges.slice(beforeBridge.edges.length).every(edge => edge.qualifier === 'unverified'));
   await bridgeSession.close();
-  recordPass('an empty direct search automatically seeks a complete bridge, excluding isolated anatomy and preserving uncertainty');
+  recordPass('a successful direct search still seeks a complete bridge, excluding isolated anatomy and preserving uncertainty');
 
   const manualMobile = await openHarness('?session=manual&webgl=off', { width: 390, height: 844 });
   await waitForMode(manualMobile, '2d');

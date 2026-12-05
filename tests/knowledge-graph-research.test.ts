@@ -412,9 +412,33 @@ test('connection source retrieval searches the focus with the existing graph con
     term = new URL(url).searchParams.get('term') ?? '';
     return Response.json({ esearchresult: { count: '0', idlist: [] } });
   };
-  await handleResearchRequest(request({ topic: 'Concept ajouté', topic_type: 'ORGAN', connection_mode: 'bridges',
-    include_pubmed: true, existing_nodes: [{ id: 'manual', name: 'Concept ajouté', node_type: 'ORGAN' },
-      { id: 'root', name: 'Sujet initial', node_type: 'PATHOLOGY' }],
+  await handleResearchRequest(request({ topic: 'Varicelle', topic_type: 'PATHOLOGY', connection_mode: 'bridges',
+    include_pubmed: true, existing_nodes: [{ id: 'manual', name: 'Varicelle', node_type: 'PATHOLOGY' },
+      { id: 'root', name: 'Syndrome néphrotique', node_type: 'PATHOLOGY', is_root: true }],
   }), deps);
-  assert.match(term, /Concept ajouté.*AND.*Sujet initial/);
+  assert.match(term, /varicella.*OR.*chickenpox.*AND.*nephrotic syndrome/);
+});
+
+test('clinical bridges continue past a known treatment and keep parallel routes to the root', async () => {
+  const graph = { nodes: [node('v', 'Varicelle', 'PATHOLOGY'), node('monitor', 'Surveillance synthétique', 'TEST'),
+    node('sign', 'Signe synthétique', 'SIGN'), node('spur', 'Concept isolé', 'SIGN')],
+    edges: [link('v', 'root'), link('drug', 'v'), link('drug', 'monitor'), link('root', 'monitor'),
+      link('v', 'sign'), link('sign', 'root'), link('v', 'spur')] };
+  const data = await (await handleResearchRequest(request({ topic: 'Varicelle', connection_mode: 'bridges',
+    max_depth: 4, existing_nodes: [{ id: 'v', name: 'Varicelle', node_type: 'PATHOLOGY' },
+      { id: 'drug', name: 'Aciclovir', node_type: 'DRUG' }, { id: 'root', name: 'Syndrome néphrotique', node_type: 'PATHOLOGY', is_root: true }],
+  }), services(graph))).json();
+  assert.deepEqual(data.nodes.map((n: { id: string }) => n.id).sort(), ['monitor', 'sign', 'v']);
+  assert.equal(data.edges.length, 6);
+});
+
+test('a contraindication without a clinical condition cannot be established even with a retrieved source', async () => {
+  const edge = { ...link('drug', 'c0', 'CONTRAINDICATED_IF'), qualifier: 'established',
+    evidence: { status: 'supported', study_type: 'guideline', population: 'Population étudiée', sources: [{ url: sourceUrl }] } };
+  const result = await (await handleResearchRequest(request(), services({
+    nodes: [node('drug', 'Médicament synthétique', 'DRUG')], edges: [edge],
+  }))).json();
+  assert.equal(result.edges[0].qualifier, 'unverified');
+  assert.equal(result.edges[0].evidence.status, 'limited');
+  assert.match(result.edges[0].evidence.limitations.join(' '), /condition clinique/);
 });

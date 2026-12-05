@@ -1,3 +1,4 @@
+import { clinicalBridgeGuidance } from '../_shared/graph-bridge-paths.ts';
 import { readBoundedJson } from '../_shared/bounded-json.ts';
 import { MAX_DIRECT_AI_TIMEOUT_MS } from '../_shared/ai-policy.ts';
 import type { AICallOptions, AIWebSource } from '../_shared/ai-client.ts';
@@ -80,6 +81,7 @@ function parseInput(value: unknown): ResearchInput | undefined {
         return [{ name: value.name.trim(), node_type: value.node_type.toUpperCase(),
             ...(validTerm(value.id) ? { id: value.id } : {}),
             ...(validTerm(value.canonical_id) ? { canonical_id: value.canonical_id } : {}),
+            ...(value.is_root === true ? { is_root: true } : {}),
             ...(validTerm(value.family) ? { family: value.family } : {}) }];
     });
     const pathologies = [...new Set(paths.length ? paths.map(path => path.trim()) : [input.topic.trim()])];
@@ -114,6 +116,7 @@ export const GRAPH_SYSTEM_PROMPT = [
     'Inclue les liens rares, modestes, indirects ou précliniques s’ils sont référencés, en précisant le contexte et les limites. Fréquence, importance clinique et solidité de preuve sont des dimensions différentes.',
     'Un lien indirect doit passer par ses véritables intermédiaires. Construis des arêtes entre concepts périphériques ; ne rattache pas artificiellement chaque nœud au centre.',
     'Si connection_mode vaut existing, cherche uniquement les relations du concept central avec chacun des existing_nodes fournis. N’ajoute aucun autre concept. Ne crée pas de relation entre deux autres existing_nodes. max_nodes vaut 1 pour le centre retourné, mais ne limite pas le nombre de relations avec les concepts déjà affichés. Cherche les associations, interactions et hypothèses documentées sans forcer un lien avec chaque concept ni présenter une absence de résultat comme une preuve d’absence.',
+    'En mode bridges : ' + clinicalBridgeGuidance,
     'Si connection_mode vaut bridges, recherche des chemins du concept central vers au moins un autre existing_node. Développe ses propres relations seulement pour trouver de vrais intermédiaires reliant les deux sujets, dans max_depth liens. N’ajoute que les concepts et relations appartenant à ces chemins complets, jamais une branche anatomique isolée. Cherche aussi les mécanismes partagés, interactions, associations et hypothèses sourcées ; garde leurs incertitudes et contradictions, sans transformer un chemin en preuve de causalité entre ses extrémités. Si aucun pont n’est étayé, retourne seulement le centre avec une limite explicite. La recherche web doit combiner le concept ajouté et les concepts cibles, avec leurs synonymes anglais si nécessaire.',
     'Chaque arête orientée exprime une relation précise : HAS_SUBTYPE, AFFECTS, PART_OF, EXPRESSED_IN, ENCODES, CAUSES, MANIFESTATION_OF, TREATS, PREVENTS_RELAPSE, REDUCES, INCREASES_RISK, SIDE_EFFECT, INTERACTS_WITH, INHIBITS, ACTIVATES, DIAGNOSED_BY, MONITORED_BY, MEASURED_BY, BIOMARKER_OF, ASSOCIATED_WITH, STUDIED_FOR, REPORTED_WITH, CONTRAINDICATED_IF, etc.',
     'Ne confonds pas un concept parent et une cause, une association et une causalité, une absence de preuve et une preuve d’absence, une diminution de protéinurie et une amélioration prouvée de survie rénale.',

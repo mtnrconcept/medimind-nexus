@@ -84,7 +84,7 @@ function hash(value: string) {
 }
 
 export interface ExistingNode {
-    id?: string; name: string; node_type: string; canonical_id?: string; family?: string;
+    id?: string; name: string; node_type: string; canonical_id?: string; family?: string; is_root?: boolean;
 }
 export interface GraphInput {
     topic: string; topicType: string; pathologies: string[]; existingNodes: ExistingNode[]; maxNodes: number; maxDepth: number;
@@ -230,6 +230,11 @@ function edgeEvidence(raw: Record<string, unknown>, registry: Map<string, GraphE
     if (qualifier === 'established' && (status !== 'supported' || !studyType || !population || !text(raw.rationale))) {
         qualifier = status === 'hypothesis' ? 'research' : sources.length ? 'association' : 'unverified';
     }
+    if ((edgeType === 'CONTRAINDICATED_IF' || edgeType === 'CONTRAINDICATION') && !text(raw.context, 700)) {
+        qualifier = 'unverified';
+        if (status === 'supported') status = 'limited';
+        limitations.push('La condition clinique de cette contre-indication reste à vérifier.');
+    }
     return { edgeType, qualifier, evidence: { status, sources: sources.slice(0, 8), limitations: [...new Set(limitations)],
         ...(studyType ? { study_type: studyType } : {}), ...(population ? { population } : {}) } as GraphEvidence };
 }
@@ -350,10 +355,11 @@ export function normalizeGraph(raw: unknown, input: GraphInput, statuses: Source
         if (depth >= input.maxDepth) continue;
         for (const next of adjacency.get(id) ?? []) if (!distances.has(next)) { distances.set(next, depth + 1); queue.push(next); }
     }
+    const roots = new Set(input.existingNodes.filter(node => node.is_root).map(node => references.get(node.id || node.name) || node.name));
     let bridgeTruncated = false;
     if (input.connectionMode === 'bridges') {
         const paths = selectBridgePaths(edges.map(edge => ({ source: edge.source_id, target: edge.target_id })),
-            centers[0].id, new Set([...anchors].filter(id => id !== centers[0].id)), input.maxDepth);
+            centers[0].id, new Set([...anchors].filter(id => id !== centers[0].id)), input.maxDepth, roots);
         bridgeTruncated = paths.truncated;
         for (const node of nodes) if (!paths.nodeIds.has(node.id)) distances.delete(node.id);
         for (let index = edges.length - 1; index >= 0; index--) if (!paths.edgeIndices.has(index)) edges.splice(index, 1);
@@ -366,7 +372,7 @@ export function normalizeGraph(raw: unknown, input: GraphInput, statuses: Source
     // A node budget must not leave half a bridge visible.
     if (input.connectionMode === 'bridges') {
         const paths = selectBridgePaths(selectedEdges.map(edge => ({ source: edge.source_id, target: edge.target_id })),
-            centers[0].id, new Set([...anchors].filter(id => id !== centers[0].id)), input.maxDepth);
+            centers[0].id, new Set([...anchors].filter(id => id !== centers[0].id)), input.maxDepth, roots);
         selectedEdges = selectedEdges.filter((_, index) => paths.edgeIndices.has(index));
         for (let index = selected.length - 1; index >= 0; index--) if (!paths.nodeIds.has(selected[index].id)) selected.splice(index, 1);
         bridgeTruncated ||= paths.truncated;

@@ -4,7 +4,7 @@ import { aiFetch, supabase } from '@/integrations/supabase/client';
 import type { RadialRingsData, RingNode } from '@/types/graph';
 import { normalizeKnowledgeGraph } from '@/lib/knowledgeGraph/model';
 import { asResearchGraph, createLocalResearchEvent, readResearchResponse, ResearchPageAccumulator, type ResearchGraphData } from '@/lib/knowledgeGraph/researchStream';
-import { prepareManualNode, manualConnectionRequests, manualBridgeRequests, needsManualBridge, ManualBridgePage, filterConnectionEvent, type ManualNodeInput, type ManualConnectionRequest } from '@/lib/knowledgeGraph/manualNode';
+import { prepareManualNode, manualConnectionRequests, ManualBridgePage, filterConnectionEvent, type ManualNodeInput, type ManualConnectionRequest } from '@/lib/knowledgeGraph/manualNode';
 
 interface Run {
   body: Record<string, unknown>;
@@ -13,7 +13,6 @@ interface Run {
   focusId?: string;
   pages?: ManualConnectionRequest[];
   pageOffset?: number;
-  bridgePages?: ManualConnectionRequest[];
 }
 
 function seedGraph(pathologies: string[]): ResearchGraphData {
@@ -53,7 +52,6 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
     const scopeHash = [...request.scope].reduce((hash, char) => Math.imul(hash ^ char.charCodeAt(0), 16777619), 2166136261) >>> 0;
     let accumulator = new ResearchPageAccumulator(request.base, `page-${scopeHash.toString(36)}-${runId}`, request.focusId);
     const pages = [...(request.pages ?? [request.body])];
-    let bridgePages = request.bridgePages;
     let bridgePage: ManualBridgePage | undefined;
     let base = request.base;
     let pageIndex = 0;
@@ -73,7 +71,7 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
       for (pageIndex = 0; pageIndex < pages.length; pageIndex++) {
         if (!isCurrent()) break;
         const body = pages[pageIndex];
-        lastRun.current = { ...request, base, ...(request.pages ? { bridgePages, pages: pages.slice(pageIndex) as ManualConnectionRequest[], pageOffset: (request.pageOffset ?? 0) + pageIndex } : {}) };
+        lastRun.current = { ...request, base, ...(request.pages ? { pages: pages.slice(pageIndex) as ManualConnectionRequest[], pageOffset: (request.pageOffset ?? 0) + pageIndex } : {}) };
         accumulator = new ResearchPageAccumulator(base, `page-${scopeHash.toString(36)}-${runId}-${pageIndex}`, request.focusId);
         bridgePage = body.connection_mode === 'bridges' ? new ManualBridgePage(base, body as ManualConnectionRequest, `bridge-${runId}-${pageIndex}`) : undefined;
         setProgressMessage(bridgePage ? 'Recherche d’intermédiaires reliant le concept au graphe existant…' : 'Recherche de liens directs avec les concepts existants…');
@@ -97,10 +95,6 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
         base = accumulator.snapshot(true);
         partialPage ||= base.research.status === 'partial';
         if (base.research.status === 'unavailable') throw new Error('La recherche des relations est indisponible. Les concepts et les résultats précédents restent conservés.');
-        if (pageIndex === pages.length - 1 && bridgePages && request.focusId) {
-          if (needsManualBridge(base, request.focusId, bridgePages)) pages.push(...bridgePages);
-          bridgePages = undefined;
-        }
       }
       if (isCurrent()) {
         const final = accumulator.snapshot(true);
@@ -152,7 +146,7 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
     const normalized = normalizeKnowledgeGraph(base);
     if (normalized.nodes.find(item => item.id === node.id)?.properties.manual_concept === true) {
       const pages = manualConnectionRequests(base, node.id);
-      if (pages.length) void run({ base, body: pages[0], pages, bridgePages: manualBridgeRequests(pages), focusId: node.id, scope: `manual-expand-${node.id}` });
+      if (pages.length) void run({ base, body: pages[0], pages, focusId: node.id, scope: `manual-expand-${node.id}` });
       return;
     }
     const ordered = [...normalized.nodes].sort((a, b) => Number(b.id === node.id) - Number(a.id === node.id));
@@ -181,7 +175,7 @@ export function useKnowledgeGraphSession({ isOpen, pathologies, initialData }: {
     const prepared = prepareManualNode(dataRef.current, input.name, input.nodeType, `manual-${crypto.randomUUID()}`);
     const pages = manualConnectionRequests(prepared.data, prepared.node.id);
     publish(prepared.data);
-    if (pages.length) void run({ body: pages[0], pages, bridgePages: manualBridgeRequests(pages), base: prepared.data, focusId: prepared.node.id, scope: `manual-${prepared.node.id}` });
+    if (pages.length) void run({ body: pages[0], pages, base: prepared.data, focusId: prepared.node.id, scope: `manual-${prepared.node.id}` });
     else { setError(null); setProgressMessage('Concept ajouté. Aucun autre concept à relier dans ce graphe.'); }
     return prepared.node.id;
   }, [publish, run]);

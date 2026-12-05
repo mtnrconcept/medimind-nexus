@@ -1,3 +1,4 @@
+import { clinicalBridgeGuidance } from '../../supabase/functions/_shared/graph-bridge-paths.ts';
 import React, { createContext, useContext, useState } from 'react';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
@@ -123,6 +124,7 @@ export const AIProvider: React.FC<{ children: React.ReactNode }> = ({ children }
                     'Recherche uniquement les relations du concept topic avec les existing_nodes fournis. Retourne uniquement le nœud central avec son id existant, sans nouveau concept. Utilise les id exacts des existing_nodes pour les arêtes. Une absence de lien retourné ne prouve pas une absence de relation. Toutes les relations restent unverified sans consultation des sources.',
                 ] : []),
                 ...(functionName === 'deep-research-graph' && body.connection_mode === 'bridges' ? [
+                    clinicalBridgeGuidance,
                     'Cherche des chemins entre topic et au moins un autre existing_node, avec des intermédiaires si nécessaire, dans max_depth liens. Conserve les id exacts. Aucun catalogue anatomique isolé. Retourne seulement les chemins complets ; si aucun pont plausible ne peut être proposé, garde uniquement le centre. Sans sources consultées, chaque relation reste unverified, sans référence inventée ni causalité implicite.',
                 ] : []),
                 '',
