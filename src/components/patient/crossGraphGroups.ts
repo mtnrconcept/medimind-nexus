@@ -5,6 +5,9 @@ export interface GraphEntity {
   id: string;
   name: string;
   type: MedicalEntityType;
+  atcCode?: string;
+  atc_code?: string | null;
+  substance?: string | null;
 }
 
 export interface GraphAnalysisSnapshot {
@@ -57,7 +60,7 @@ export function restoreSnapshotGraphEntities(snapshot: GraphAnalysisSnapshot, ca
     const key = canonicalGraphKey(element);
     const field = selectionFields.find(([type]) => type === element.type)![1];
     const match = candidates.find(candidate => ids[field].includes(candidate.id) && canonicalGraphKey(candidate) === key);
-    return { ...match, id: match?.id || `snapshot-${stableLinkHash(key)}`, name: element.name, type: element.type };
+    return { ...match, ...element, id: match?.id || `snapshot-${stableLinkHash(key)}`, name: element.name, type: element.type };
   }));
 }
 
@@ -92,7 +95,7 @@ export interface GraphNodeIdentity {
   data: Record<string, unknown>;
 }
 
-export type GraphMembershipKind = 'pathology' | 'indication' | 'manifestation' | 'adjunctive_use' | 'adverse_effect';
+export type GraphMembershipKind = 'pathology' | 'indication' | 'manifestation' | 'adjunctive_use' | 'adverse_effect' | 'contextual_use' | 'renal_symptom' | 'renal_systemic' | 'renal_route_unknown' | 'renal_local_form';
 
 export interface GraphEntityInstance {
   id: string;
@@ -129,6 +132,8 @@ export function graphEntityFromNode(node: GraphNodeIdentity): GraphEntity | null
     id: typeof node.data.entityId === 'string' ? node.data.entityId : node.id,
     name: node.data.label,
     type: node.data.type,
+    ...(typeof node.data.atcCode === 'string' ? {atcCode: node.data.atcCode} : {}),
+    ...(typeof node.data.substance === 'string' ? {substance: node.data.substance} : {}),
   };
 }
 
@@ -185,6 +190,23 @@ function stableLinkHash(value: string): string {
   return hash.toString(16);
 }
 
+export function renalReferenceRole(disease: Pick<GraphEntity,'type'|'name'>, entity: Omit<GraphEntity,'id'>): GraphMembershipKind | null {
+  if (disease.type !== 'pathology' || !/^(syndrome nephrotique|nephrotic syndrome)\b/.test(normalizeMedicalName(disease.name))) return null;
+  const label = normalizeMedicalName(entity.name).replace(/œ/g, 'oe');
+  if (entity.type === 'symptom' && /^(oedemes? (des paupieres|palpebra(l|ux)|periorbitaires?)|periorbital (o?edema|swelling)|eyelid (o?edema|swelling))$/.test(label)) return 'renal_symptom';
+  if (!['medication', 'treatment'].includes(entity.type)) return null;
+  const substance = normalizeMedicalName(entity.substance || entity.name);
+  if (!/^(predniso(?:lo)?ne|ci[ck]losporin[e]?|cyclosporin[e]?)\b/.test(substance)) return null;
+  const atc = entity.atcCode || entity.atc_code || '';
+  if (/^(S|D|R01|R03)/.test(atc) || /\b(collyre|ophthalmic|ophtalmique|cutane|nasal|topique|creme|inhalation)\b/.test(label)) return 'renal_local_form';
+  const oral = /\b(oral|orale|comprime|tablet|capsule|gelule)\b/.test(label);
+  return /^(L04|H02)/.test(atc) || oral ? 'renal_systemic' : 'renal_route_unknown';
+}
+export const renalReferenceSources = {
+  symptom:'https://www.niddk.nih.gov/health-information/kidney-disease/children/nephrotic-syndrome-children',
+  treatment:'https://kdigo.org/guidelines/nephrotic-syndrome-in-children/',
+};
+
 /** A visual membership is derived only from an explicit reviewed relation.
  * Contextual/uncertain indications and danger links never become treatment
  * memberships. Adjunctive use keeps its separate, non-indication role. */
@@ -208,6 +230,13 @@ export function buildAutomaticPathologyGraph(entities: GraphEntity[], links: Gra
     memberships.set(key, new Map([[key, new Set<GraphMembershipKind>(['pathology'])]]));
   }
 
+  for (const disease of pathologies) {
+    for (const entity of canonical) {
+      const role = renalReferenceRole(disease, entity);
+      if (role) addMember(canonicalGraphKey(disease), canonicalGraphKey(entity), role);
+    }
+  }
+
   const reviewed = links.filter(isReviewedRelation);
   for (const link of reviewed) {
     const fromKey = linkEntityKey(link.from, link.fromType)!;
@@ -219,7 +248,11 @@ export function buildAutomaticPathologyGraph(entities: GraphEntity[], links: Gra
     const otherKey = pathologyKey === fromKey ? toKey : fromKey;
     const other = byKey.get(otherKey)!;
     if (other.type === 'medication' || other.type === 'treatment') {
-      if (link.relationKind === 'indication' && link.evidenceSupport === 'direct') {
+      const renalRole = memberships.get(pathologyKey)?.get(otherKey);
+      if (renalRole?.has('renal_local_form') || renalRole?.has('renal_route_unknown')) continue;
+      if (link.relationKind === 'indication' && link.evidenceSupport === 'contextual' && link.webSources?.some(url => url.startsWith('https://'))) {
+        addMember(pathologyKey, otherKey, 'contextual_use');
+      } else if (link.relationKind === 'indication' && link.evidenceSupport === 'direct') {
         addMember(pathologyKey, otherKey, 'indication');
       } else if (link.relationKind === 'adjunctive_use' && link.evidenceSupport) {
         addMember(pathologyKey, otherKey, 'adjunctive_use');
@@ -238,7 +271,7 @@ export function buildAutomaticPathologyGraph(entities: GraphEntity[], links: Gra
     const from = byKey.get(fromKey), to = byKey.get(toKey);
     if (!from || !to || !['medication', 'treatment'].includes(from.type) || to.type !== 'symptom') continue;
     for (const [pathologyKey, members] of memberships) {
-      if (members.has(fromKey)) addMember(pathologyKey, toKey, 'adverse_effect');
+      if (['indication','adjunctive_use','renal_systemic'].some(kind => members.get(fromKey)?.has(kind as GraphMembershipKind))) addMember(pathologyKey, toKey, 'adverse_effect');
     }
   }
 
@@ -297,7 +330,7 @@ export function projectClinicalGraphLinks<T extends GraphRelation>(links: T[], n
     if (!sources.length || !targets.length) continue;
     // One pair can contain several mechanisms, even with the same relation
     // kind. Only exact clinical findings are collapsed across visual aliases.
-    const canonicalLinkId = JSON.stringify([fromKey, toKey, link.relationKind, link.interactionEffect ?? null,
+    const canonicalLinkId = JSON.stringify([fromKey, toKey, link.relationKind, link.clinicalPredicate ?? null, link.interactionEffect ?? null,
       normalizeMedicalName(link.relationship), normalizeMedicalName(link.evidence), [...new Set(link.webSources || [])].sort(compare)]);
     const colocated = sources.flatMap(source => targets.filter(target => source.parentId && source.parentId === target.parentId)
       .map(target => ({ source, target })));

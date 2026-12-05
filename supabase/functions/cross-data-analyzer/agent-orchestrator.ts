@@ -81,7 +81,7 @@ export function globalAgentInput(state: AgentMatrixState) {
     directions: assessment.directions?.map(d => ({ ...d, explanation: d.explanation.slice(0, 350), limitations: d.limitations.slice(0, 200) })) });
   const compactLinks = (cells: MatrixCells) => Object.entries(cells).map(([pairHash, links]) => ({ pairHash, links: links.map(link => ({
     from: typedElementKey({ name: link.from, type: link.fromType }), to: typedElementKey({ name: link.to, type: link.toType }),
-    kind: link.relationKind, support: link.evidenceSupport, evidence: link.evidence.slice(0, 600), danger: link.dangerLevel,
+    kind: link.relationKind, predicate: link.clinicalPredicate, basis: link.predicateBasis, support: link.evidenceSupport, evidence: link.evidence.slice(0, 600), danger: link.dangerLevel,
     interactionEffect: link.interactionEffect, limitations: link.contextLimitations, sourceUrls: link.webSources,
   })) }));
   return { selection: state.elements, assessments: (state.analysis.pairAssessments || []).map(compact), warnings: state.analysis.warnings,

@@ -13,6 +13,8 @@ export interface EvidenceSource {
 }
 export interface EvidenceQuote { url: string; quote: string; support: 'direct' | 'contextual' }
 export interface RelationMetadata {
+  clinicalPredicate?: import('./clinical-predicates.ts').ClinicalPredicate;
+  predicateBasis?: 'guideline' | 'study' | 'case' | 'unknown';
   relationKind?: RelationKind;
   evidenceSupport?: 'direct' | 'contextual';
   validationVersion?: number;

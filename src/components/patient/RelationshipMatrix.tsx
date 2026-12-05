@@ -1,4 +1,5 @@
-import { clinicalDangerLabel } from './crossDataDisplay';
+import { renalReferenceRole, renalReferenceSources } from './crossGraphGroups';
+import { clinicalDangerLabel, matrixRelationWords, clinicalLegendEntries } from './crossDataDisplay';
 import { relationPresentation, type RelationMetadata } from '../../../supabase/functions/cross-data-analyzer/relation-contract';
 import { frenchMedicalLabel } from '../../../supabase/functions/_shared/medical-terminology';
 import { useMemo, useState } from 'react';
@@ -123,6 +124,7 @@ export function RelationshipMatrix({
 
     // État pour le dialog de détails du lien
     const [selectedCellKey, setSelectedCellKey] = useState<string | null>(null);
+    const [passiveReading, setPassiveReading] = useState(false);
     const [selectedLinkIndex, setSelectedLinkIndex] = useState(0);
     const [selectedAssessment, setSelectedAssessment] = useState<{
         left: string; right: string; item: PairAssessment; direction?: NonNullable<PairAssessment['directions']>[number];
@@ -154,7 +156,7 @@ export function RelationshipMatrix({
 
         // Médicaments
         medications.filter(m => selectedMedications.includes(m.id)).forEach(m => {
-            elements.push({ id: m.id, name: m.name, type: 'medication' });
+            elements.push({ ...m, type: 'medication' });
         });
 
         return elements;
@@ -225,11 +227,24 @@ export function RelationshipMatrix({
                     <CardTitle className="text-sm flex items-center justify-between">
                         <span>Matrice des relations ({allElements.length} éléments)</span>
                         <div className="flex flex-wrap gap-2 text-xs">
-                            <Badge variant="outline">Relation étudiée ≠ efficacité prouvée</Badge>
-                            <Badge variant="outline">Contexte / co-utilisation</Badge>
-                            <Badge variant="outline">Lien non établi</Badge>
+                            <span className="font-normal">Lire de la ligne vers la colonne.</span>
                         </div>
                     </CardTitle>
+                    <details className="text-xs">
+                        <summary className="w-fit cursor-pointer">Comment lire les légendes</summary>
+                        <dl className="mt-2 grid gap-2 sm:grid-cols-2">
+                            <div><dt className="font-semibold">Traitement ou symptôme</dt><dd>Le verbe précise le rôle de la ligne. Une lecture inverse comme « Peut être un symptôme de » ouvre la même source.</dd></div>
+                            <div><dt className="font-semibold">Association</dt><dd>« A été observé avec » signale une observation. La cause reste à établir.</dd></div>
+                            <div><dt className="font-semibold">Danger</dt><dd>Le rouge indique la gravité. « Contexte à vérifier » invite à vérifier les conditions de l’étude, dont la voie d’administration.</dd></div>
+                            <div><dt className="font-semibold">Preuves insuffisantes</dt><dd>Les données disponibles ne permettent pas de conclure. Une source indisponible ou une analyse en attente est signalée séparément.</dd></div>
+                        </dl>
+                        <details className="mt-2">
+                            <summary className="w-fit cursor-pointer">Toutes les relations cliniques</summary>
+                            <ul className="mt-2 list-disc space-y-1 pl-5">
+                                {clinicalLegendEntries.map(entry => <li key={entry}>{entry}</li>)}
+                            </ul>
+                        </details>
+                    </details>
                 </CardHeader>
                 <CardContent>
                     <ScrollArea className="w-full">
@@ -249,8 +264,8 @@ export function RelationshipMatrix({
                                             >
                                                 <div className="flex flex-col items-center gap-1">
                                                     {getTypeIcon(element.type)}
-                                                    <span className="text-xs font-medium truncate max-w-[100px]" title={element.name}>
-                                                        {frenchMedicalLabel(element.name).length > 20 ? frenchMedicalLabel(element.name).slice(0,20) + '…' : frenchMedicalLabel(element.name)}
+                                                    <span className="text-xs font-medium normal-case whitespace-normal break-words leading-tight" title={element.name}>
+                                                        {frenchMedicalLabel(element.name)}
                                                     </span>
                                                 </div>
                                             </TableHead>
@@ -266,7 +281,7 @@ export function RelationshipMatrix({
                                             >
                                                 <div className="flex items-center gap-2">
                                                     {getTypeIcon(rowElement.type)}
-                                                    <span className="text-xs truncate max-w-[140px]" title={rowElement.name}>
+                                                    <span className="text-xs max-w-[180px] whitespace-normal break-words leading-tight" title={rowElement.name}>
                                                         {frenchMedicalLabel(rowElement.name)}
                                                     </span>
                                                 </div>
@@ -279,6 +294,12 @@ export function RelationshipMatrix({
                                                 const firstDanger = dangerIndex >= 0 ? dangerIndex : links.findIndex(link => clinicalDangerLabel(link));
                                                 const danger = firstDanger >= 0 ? clinicalDangerLabel(links[firstDanger]) : null;
                                                 const caution = links.some(link => relationPresentation(link).tone === 'caution');
+                                                const oppositeKey = directionKey(colElement, rowElement);
+                                                const opposite = linksByDirection.get(oppositeKey) ?? [];
+                                                const diseaseFirst = rowElement.type === 'pathology';
+                                                const role = diseaseFirst ? renalReferenceRole(rowElement, colElement) : renalReferenceRole(colElement, rowElement);
+                                                const readings = links.map(matrixRelationWords);
+                                                const hasPassive = opposite.some(link => matrixRelationWords(link).passive);
                                                 const isDiagonal = rowElement.id === colElement.id;
                                                 const pairHash = buildPairHash(rowElement.name, rowElement.type, colElement.name, colElement.type);
                                                 const research = researchByPair.get(pairHash);
@@ -291,6 +312,22 @@ export function RelationshipMatrix({
                                                         key={`cell-${rowElement.id}-${colElement.id}`}
                                                         className={`text-center p-1 ${isDiagonal ? 'bg-gray-100 dark:bg-gray-800' : ''}`}
                                                     >
+                                                        {role && <a className="block rounded border px-2 py-1 text-xs underline" target="_blank" rel="noreferrer"
+                                                            href={role === 'renal_symptom' ? renalReferenceSources.symptom : renalReferenceSources.treatment}>
+                                                            {role === 'renal_symptom' ? (diseaseFirst ? 'Peut se manifester par' : 'Peut être un signe de') :
+                                                                role === 'renal_systemic' ? (diseaseFirst ? 'Peut être traité par' : 'Peut être utilisé pour traiter') :
+                                                                role === 'renal_local_form' ? 'Forme locale · indication rénale systémique distincte' : 'Usage systémique décrit · voie à vérifier'}
+                                                            <small className="block">Référence pédiatrique · {role === 'renal_symptom' ? 'NIDDK' : 'KDIGO'}</small>
+                                                        </a>}
+                                                        {!isDiagonal && opposite.map((link, index) => {
+                                                            const passive = matrixRelationWords(link).passive;
+                                                            if (!passive || readings.some(r => r.active === passive)) return null;
+                                                            return <button key={index} type="button" className="block mx-auto rounded border px-2 py-1 text-xs"
+                                                                title="Lire la source de cette relation dans le sens d’origine"
+                                                                onClick={() => { setSelectedCellKey(oppositeKey); setSelectedLinkIndex(index); setPassiveReading(true); }}>
+                                                                {passive}
+                                                            </button>;
+                                                        })}
                                                         {isDiagonal ? (
                                                             <span className="text-gray-400">—</span>
                                                         ) : links.length ? (
@@ -300,16 +337,19 @@ export function RelationshipMatrix({
                                                                         className={`rounded-md border px-2 py-1 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${danger ? 'border-destructive bg-destructive text-destructive-foreground font-bold' : caution
                                                                             ? 'border-amber-600/50 bg-amber-500/10 text-amber-900 dark:text-amber-200'
                                                                             : 'border-slate-500/40 bg-muted text-foreground'}`}
-                                                                        aria-label={`${danger ? danger + ' · ' : ''}${links.length} relation${links.length > 1 ? 's' : ''} de ${rowElement.name} vers ${colElement.name}`}
+                                                                        aria-label={`${danger ? danger + ' · ' : ''}${readings.map(r => r.active).join(', ')} · ${links.length} relation${links.length > 1 ? 's' : ''} de ${rowElement.name} vers ${colElement.name}`}
                                                                         onClick={() => {
+                                                                            setPassiveReading(false);
                                                                             setSelectedCellKey(cellKey);
                                                                             setSelectedLinkIndex(Math.max(firstDanger, 0));
                                                                         }}
                                                                     >
-                                                                        {danger ?? (links.length > 1 ? `${links.length} relations` : relationPresentation(links[0]).label)}
-                                                                        {links.length > 1 && <span className="block text-[10px] opacity-80">Voir tous les mécanismes</span>}
-                                                                        {links.length === 1 && interactionEffectLabel(links[0].interactionEffect) &&
-                                                                            <span className="block text-[10px] opacity-80">{interactionEffectLabel(links[0].interactionEffect)}</span>}
+                                                                        {direction?.conflictingEvidence && <small className="block">Résultats contradictoires</small>}
+                                                                        {danger && <span className="block">{links[firstDanger].relationKind === 'interaction' ? 'Interaction dangereuse · ' : ''}{danger}</span>}
+                                                                        {[...new Set(readings.map(r => r.active))].map(label => <span key={label} className="block">{label}</span>)}
+                                                                        {!danger && links.some(link => link.evidenceSupport === 'contextual') && <small>Contexte à vérifier</small>}
+                                                                        {links.length > 1 && <span className="block text-[10px] opacity-80">{`${links.length} relations`}</span>}
+
                                                                     </button>
                                                                 </TooltipTrigger>
                                                                 <TooltipContent className="max-w-[300px]">
@@ -318,17 +358,17 @@ export function RelationshipMatrix({
                                                                             {frenchMedicalLabel(rowElement.name)} → {frenchMedicalLabel(colElement.name)}
                                                                         </p>
                                                                         {links.map((link, index) => <p key={index} className="text-xs">
-                                                                            {clinicalDangerLabel(link) ?? relationPresentation(link).label}{interactionEffectLabel(link.interactionEffect) ? ` · ${interactionEffectLabel(link.interactionEffect)}` : ''}
+                                                                            {matrixRelationWords(link).active}
                                                                         </p>)}
                                                                         <p className="text-xs text-muted-foreground italic">Ouvrir les relations, leurs sources et leurs limites</p>
                                                                     </div>
                                                                 </TooltipContent>
                                                             </Tooltip>
-                                                        ) : assessment ? (
+                                                        ) : hasPassive && !assessment ? null : assessment ? (
                                                             <button type="button" className="rounded-md border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] text-foreground hover:bg-amber-500/20"
                                                                 title={direction ? 'Interprétation de ce sens, non validée cliniquement' : 'Synthèse de la paire ; sens non précisé'}
                                                                 onClick={() => setSelectedAssessment({ left: rowElement.name, right: colElement.name, item: assessment, direction })}>
-                                                                {direction ? direction.verdict === 'hypothesis' ? 'Piste non confirmée'
+                                                                {direction?.conflictingEvidence && <small className="block">Résultats contradictoires</small>}{hasPassive && <span>Autre relation dans ce sens · </span>}{direction ? direction.verdict === 'hypothesis' ? 'Piste non confirmée'
                                                                     : direction.verdict === 'insufficient' ? 'Preuves insuffisantes' : 'Lien à réexaminer'
                                                                     : 'Analyse de la paire'}
                                                             </button>
@@ -416,8 +456,8 @@ export function RelationshipMatrix({
                                 <button key={index} type="button" aria-pressed={currentLinkIndex === index}
                                     onClick={() => setSelectedLinkIndex(index)}
                                     className={`block w-full rounded-md border p-2 text-left text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${currentLinkIndex === index ? 'border-primary bg-primary/10' : 'border-transparent hover:bg-muted'}`}>
-                                    {index + 1}. {clinicalDangerLabel(link) ?? relationPresentation(link).label}
-                                    {interactionEffectLabel(link.interactionEffect) && <span className="mt-0.5 block text-muted-foreground">{interactionEffectLabel(link.interactionEffect)}</span>}
+                                    {index + 1}. {matrixRelationWords(link).active} {clinicalDangerLabel(link)}
+                                    {link.relationKind === 'interaction' && link.interactionEffect !== 'unknown' && interactionEffectLabel(link.interactionEffect) && <span className="mt-0.5 block text-muted-foreground">{interactionEffectLabel(link.interactionEffect)}</span>}
                                 </button>
                             ))}
                         </div>
@@ -446,12 +486,13 @@ export function RelationshipMatrix({
                             {/* Description de la relation */}
                             <div>
                                 <p className="text-sm font-medium text-muted-foreground mb-1">Relation</p>
-                                <p className="text-sm">{selectedLink.relationship}</p>
+                                <p className="text-sm">{frenchMedicalLabel(selectedLink.from)} → {matrixRelationWords(selectedLink).active} → {frenchMedicalLabel(selectedLink.to)}</p>
+                                {passiveReading && matrixRelationWords(selectedLink).passive && <p className="text-sm">Lecture inverse : {frenchMedicalLabel(selectedLink.to)} → {matrixRelationWords(selectedLink).passive} → {frenchMedicalLabel(selectedLink.from)}</p>}
                             </div>
 
                             <div className="rounded-lg border p-3 text-sm">
                                 <strong>{clinicalDangerLabel(selectedLink) ?? relationPresentation(selectedLink).label}</strong>
-                                {interactionEffectLabel(selectedLink.interactionEffect) && <p className="mt-1 font-medium">{interactionEffectLabel(selectedLink.interactionEffect)}</p>}
+                                {selectedLink.relationKind === 'interaction' && selectedLink.interactionEffect !== 'unknown' && interactionEffectLabel(selectedLink.interactionEffect) && <p className="mt-1 font-medium">{interactionEffectLabel(selectedLink.interactionEffect)}</p>}
                                 <p className="mt-1 text-muted-foreground">{relationPresentation(selectedLink).description}</p>
                                 {selectedLink.contextLimitations?.map(note => <p key={note} className="mt-1 text-xs">{note}</p>)}
                                 {selectedLink.evidenceQuotes?.map((quote,index) => (
