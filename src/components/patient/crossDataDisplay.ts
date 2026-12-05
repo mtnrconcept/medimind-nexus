@@ -1,3 +1,6 @@
+import { RELATION_ENGINE_VERSION, type RelationMetadata } from '../../../supabase/functions/cross-data-analyzer/relation-contract';
+import { frenchMedicalLabel } from '../../../supabase/functions/_shared/medical-terminology';
+
 export interface CrossDataDisplayLink {
   fromType?: string;
   toType?: string;
@@ -66,4 +69,24 @@ export function clinicalSourceUrls(values: readonly string[] | undefined): strin
       return url.protocol === 'https:' && !url.username && !url.password ? [url.href] : [];
     } catch { return []; }
   }))];
+}
+
+const harmfulKinds = new Set(['risk_factor', 'adverse_effect', 'disease_worsening', 'contraindication', 'interaction', 'symptom_cascade']);
+
+export function clinicalDangerLabel(link: RelationMetadata & { dangerLevel?: string; webSources?: readonly string[] }): string | null {
+  if (link.validationVersion !== RELATION_ENGINE_VERSION || !harmfulKinds.has(link.relationKind ?? '') ||
+      !['high', 'critical'].includes(link.dangerLevel ?? '') || !link.evidenceSupport) return null;
+  const traced = link.citationVerification === 'provider_trace' && clinicalSourceUrls(link.webSources).length > 0;
+  const quoted = link.evidenceQuotes?.some(quote => quote.quote?.trim() && clinicalSourceUrls([quote.url]).length > 0);
+  if (!traced && !quoted) return null;
+  const label = link.dangerLevel === 'critical' ? 'Danger critique' : 'Danger élevé';
+  return link.evidenceSupport === 'contextual' || link.contextLimitations?.length ? label + ' · contexte à vérifier' : label;
+}
+
+/** Catalogue names for active disease. A vaccination or a prior infection is a different concept. */
+export function needsVaricellaWarning(diagnoses: string[]): boolean {
+  const labels = diagnoses.map(name => frenchMedicalLabel(name).trim().toLowerCase());
+  const nephrotic = /^(?:syndrome néphrotique(?: cortico(?:dépendant|sensible|résistant)| à rechutes fréquentes)?|(?:(?:steroid[- ](?:dependent|sensitive|resistant)|frequently relapsing) )?nephrotic syndrome)(?:$|,)/;
+  const chickenpox = /^(?:varicelle(?: sans complication| avec complications?)?|varicella (?:encephalitis|meningitis|pneumonia|with (?:other )?(?:neurological )?complications?))$/;
+  return labels.some(name => nephrotic.test(name)) && labels.some(name => chickenpox.test(name));
 }

@@ -1,3 +1,4 @@
+import { clinicalDangerLabel } from './crossDataDisplay';
 import { RELATION_ENGINE_VERSION, relationPresentation, type RelationMetadata } from '../../../supabase/functions/cross-data-analyzer/relation-contract';
 import { useCallback, useState, useMemo, useEffect, useRef } from 'react';
 import {
@@ -276,7 +277,7 @@ function FitClinicalGraph({ layoutKey }: { layoutKey: string }) {
 }
 
 function hasRiskSignal(link: CausalLink): boolean {
-    return link.validationVersion === RELATION_ENGINE_VERSION &&
+    return Boolean(clinicalDangerLabel(link)) || link.validationVersion === RELATION_ENGINE_VERSION &&
         ['adverse_effect', 'interaction', 'risk_factor', 'contraindication', 'disease_worsening'].includes(link.relationKind || '');
 }
 
@@ -530,9 +531,8 @@ export function RiskNetworkGraph({
 
     // Sorting priority only; this is not a clinical risk score.
     const getDangerScore = useCallback((link: CausalLink): number => {
+        if (clinicalDangerLabel(link)) return link.dangerLevel === 'critical' ? 5 : 4;
         if (hasRiskSignal(link) && link.evidenceSupport === 'direct') {
-            if (link.dangerLevel === 'critical') return 5;
-            if (link.dangerLevel === 'high') return 4;
             if (link.dangerLevel === 'moderate') return 3;
             return 2;
         }
@@ -588,7 +588,7 @@ export function RiskNetworkGraph({
         let totalDangerScore = 0, inappropriateCount = 0, adverseEffectCount = 0;
 
         visibleLinks.forEach(link => {
-            if (hasRiskSignal(link) && link.evidenceSupport === 'direct' && (link.dangerLevel === 'critical' || link.dangerLevel === 'high')) {
+            if (clinicalDangerLabel(link)) {
                 redLinks++;
                 totalDangerScore += link.dangerLevel === 'critical' ? 100 : 75;
             } else if (hasRiskSignal(link) && link.dangerLevel === 'moderate') {
@@ -894,10 +894,10 @@ export function RiskNetworkGraph({
         const mapped: Record<string, CausalLink> = {};
         const currentEdges: Edge[] = projected.map(({ id, source, target, canonicalLinkId, link }) => {
             const display = relationPresentation(link);
-            const danger = hasRiskSignal(link) && link.evidenceSupport === 'direct' && (link.dangerLevel === 'critical' || link.dangerLevel === 'high');
+            const danger = Boolean(clinicalDangerLabel(link));
             const color = danger ? '#dc2626' : hasRiskSignal(link) ? '#b45309' : '#64748b';
             mapped[id] = link;
-            return { id, source, target, type: 'smoothstep', animated: false, label: display.label,
+            return { id, source, target, type: 'smoothstep', animated: false, label: clinicalDangerLabel(link) ?? display.label,
                 style: { stroke: color, strokeWidth: danger ? 3 : 2, strokeDasharray: link.evidenceSupport === 'direct' ? undefined : '5 4' },
                 markerEnd: link.evidenceSupport !== 'direct' || ['association', 'coadministration'].includes(link.relationKind || '')
                     ? undefined : { type: MarkerType.ArrowClosed, color },
@@ -909,8 +909,8 @@ export function RiskNetworkGraph({
         const risks = [...new Map(projected.filter(edge => hasRiskSignal(edge.link))
             .map(edge => [edge.canonicalLinkId, edge.link])).values()];
         setAlerts(risks.map(link => ({
-            title: `${link.from} → ${link.to}`,
-            type: link.evidenceSupport === 'direct' && (link.dangerLevel === 'critical' || link.dangerLevel === 'high') ? 'danger' as const : 'warning' as const,
+            title: `${clinicalDangerLabel(link) ? clinicalDangerLabel(link) + ' · ' : ''}${link.from} → ${link.to}`,
+            type: clinicalDangerLabel(link) ? 'danger' as const : 'warning' as const,
             description: `${link.evidence || ''} ${relationPresentation(link).description}`.trim(), links: [link],
         })));
     }, [analysisResult, nodes, hiddenNodes, setEdges]);
@@ -1661,7 +1661,8 @@ export function RiskNetworkGraph({
     };
 
     // Obtenir la couleur du lien pour l'affichage
-    const getLinkDisplayColor = (link: CausalLink) => hasRiskSignal(link)
+    const getLinkDisplayColor = (link: CausalLink) => clinicalDangerLabel(link)
+        ? 'border-destructive bg-destructive/10' : hasRiskSignal(link)
         ? 'border-amber-500 bg-amber-50 dark:bg-amber-900/20'
         : 'border-slate-300 bg-slate-50 dark:bg-slate-900/20';
 
@@ -2322,7 +2323,7 @@ export function RiskNetworkGraph({
                                                         )}
                                                         {link.validationVersion === RELATION_ENGINE_VERSION && (
                                                             <Badge variant="outline" className="text-xs">
-                                                                {relationPresentation(link).label}
+                                                                {clinicalDangerLabel(link) ?? relationPresentation(link).label}
                                                             </Badge>
                                                         )}
                                                     </div>
