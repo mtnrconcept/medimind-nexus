@@ -1,4 +1,4 @@
-import { clinicalDangerLabel } from './crossDataDisplay';
+import { graphEntityLabel, riskContextLabel, principalRelation, groupRiskPairs, clinicalRoleLabel, clinicalDangerLabel } from './crossDataDisplay';
 import { RELATION_ENGINE_VERSION, relationPresentation, type RelationMetadata } from '../../../supabase/functions/cross-data-analyzer/relation-contract';
 import { useCallback, useState, useMemo, useEffect, useRef } from 'react';
 import {
@@ -219,7 +219,6 @@ interface AnalysisResult {
 interface AlertInfo {
     title: string;
     type: 'danger' | 'warning' | 'success' | 'info';
-    description: string;
     links: CausalLink[];
 }
 
@@ -236,7 +235,7 @@ interface PathologyGroup {
 
 function ClinicalEntityNode({ data }: NodeProps) {
     const kinds = (data.membershipKinds ?? []) as GraphMembershipKind[];
-    const origin = kinds.includes('manifestation') && kinds.includes('adverse_effect') ? 'Plusieurs origines possibles'
+    const origin = typeof data.roleLabel === 'string' ? data.roleLabel : kinds.includes('manifestation') && kinds.includes('adverse_effect') ? 'Plusieurs origines possibles'
         : kinds.includes('adverse_effect') ? 'Effet indésirable rapporté'
             : kinds.includes('manifestation') ? 'Manifestation décrite'
                 : kinds.includes('adjunctive_use') ? 'Usage complémentaire'
@@ -244,7 +243,7 @@ function ClinicalEntityNode({ data }: NodeProps) {
     return (
         <>
             <Handle type="target" position={Position.Top} />
-            <div className="text-center break-words leading-snug">{String(data.label)}</div>
+            <div className="text-center break-words leading-snug">{graphEntityLabel(String(data.label))}</div>
             {origin && <div className="mt-1 text-center text-[10px] font-normal opacity-80">{origin}</div>}
             {Number(data.sharedGroupCount) > 1 && (
                 <div className="mt-1 rounded bg-violet-100 px-1 py-0.5 text-center text-[10px] font-medium text-violet-800">
@@ -258,7 +257,7 @@ function ClinicalEntityNode({ data }: NodeProps) {
 
 function ClinicalPathologyGroupNode({ data }: NodeProps) {
     return <div className="pointer-events-none absolute inset-x-4 top-3 truncate text-left text-xs font-semibold" title={String(data.label)}>
-        {String(data.label)}
+        {graphEntityLabel(String(data.label))}
     </div>;
 }
 
@@ -482,6 +481,7 @@ export function RiskNetworkGraph({
         JSON.stringify([...new Set(analysisSnapshot.elements.map(canonicalGraphKey))].sort());
     const analysisMatchesSnapshot = snapshotSelectionMatches && snapshotNodesMatch;
     const analysisResult = analysisMatchesSnapshot ? analysisResultFromParent ?? null : null;
+    const [showHypotheses, setShowHypotheses] = useState(false);
     const displayedLinks = useMemo(() => analysisResult?.causalLinks ?? [], [analysisResult]);
     useEffect(() => { onSnapshotMatchChange?.(analysisMatchesSnapshot); }, [analysisMatchesSnapshot, onSnapshotMatchChange]);
 
@@ -583,25 +583,23 @@ export function RiskNetworkGraph({
         const visibleLinks = [...new Map(projectClinicalGraphLinks(displayedLinks, nodes, hiddenNodes)
             .map(edge => [edge.canonicalLinkId, edge.link])).values()];
 
-        let redLinks = 0, orangeLinks = 0;
         const greenLinks = 0;
         let totalDangerScore = 0, inappropriateCount = 0, adverseEffectCount = 0;
 
         visibleLinks.forEach(link => {
             if (clinicalDangerLabel(link)) {
-                redLinks++;
                 totalDangerScore += link.dangerLevel === 'critical' ? 100 : 75;
             } else if (hasRiskSignal(link) && link.dangerLevel === 'moderate') {
-                orangeLinks++;
                 totalDangerScore += 50;
-            } else if (hasRiskSignal(link)) {
-                orangeLinks++;
             }
 
             if (isAppropriatenessWarning(link)) inappropriateCount++;
             if (link.relationKind === 'adverse_effect' && link.evidenceSupport === 'direct') adverseEffectCount++;
         });
 
+        const riskPairs = groupRiskPairs(visibleLinks.filter(hasRiskSignal));
+        const redLinks = riskPairs.filter(group => clinicalDangerLabel(group[0])).length;
+        const orangeLinks = riskPairs.length - redLinks;
         return { redLinks, orangeLinks, greenLinks, totalDangerScore, inappropriateCount, adverseEffectCount };
     }, [displayedLinks, nodes, hiddenNodes]);
 
@@ -892,12 +890,12 @@ export function RiskNetworkGraph({
         const links = analysisResult?.causalLinks || [];
         const projected = projectClinicalGraphLinks(links, nodes, hiddenNodes);
         const mapped: Record<string, CausalLink> = {};
-        const currentEdges: Edge[] = projected.map(({ id, source, target, canonicalLinkId, link }) => {
+        const currentEdges: Edge[] = projected.filter(edge => showHypotheses || principalRelation(edge.link)).map(({ id, source, target, canonicalLinkId, link }) => {
             const display = relationPresentation(link);
             const danger = Boolean(clinicalDangerLabel(link));
             const color = danger ? '#dc2626' : hasRiskSignal(link) ? '#b45309' : '#64748b';
             mapped[id] = link;
-            return { id, source, target, type: 'smoothstep', animated: false, label: clinicalDangerLabel(link) ?? display.label,
+            return { id, source, target, type: 'smoothstep', animated: false, label: clinicalRoleLabel(link) ?? riskContextLabel(link) ?? clinicalDangerLabel(link) ?? display.label,
                 style: { stroke: color, strokeWidth: danger ? 3 : 2, strokeDasharray: link.evidenceSupport === 'direct' ? undefined : '5 4' },
                 markerEnd: link.evidenceSupport !== 'direct' || ['association', 'coadministration'].includes(link.relationKind || '')
                     ? undefined : { type: MarkerType.ArrowClosed, color },
@@ -908,12 +906,12 @@ export function RiskNetworkGraph({
         // Alert counts belong to canonical relations, never to visual copies.
         const risks = [...new Map(projected.filter(edge => hasRiskSignal(edge.link))
             .map(edge => [edge.canonicalLinkId, edge.link])).values()];
-        setAlerts(risks.map(link => ({
-            title: `${clinicalDangerLabel(link) ? clinicalDangerLabel(link) + ' · ' : ''}${link.from} → ${link.to}`,
-            type: clinicalDangerLabel(link) ? 'danger' as const : 'warning' as const,
-            description: `${link.evidence || ''} ${relationPresentation(link).description}`.trim(), links: [link],
+        setAlerts(groupRiskPairs(risks).map(group => ({
+            title: `${group[0].from} × ${group[0].to}`,
+            type: clinicalDangerLabel(group[0]) ? 'danger' as const : 'warning' as const,
+            links: group,
         })));
-    }, [analysisResult, nodes, hiddenNodes, setEdges]);
+    }, [analysisResult, nodes, hiddenNodes, setEdges, showHypotheses]);
 
     // Visibility is a view preference, never a silent clinical exclusion.
     const analyzeConnections = useCallback(async (customIds?: {
@@ -1525,7 +1523,16 @@ export function RiskNetworkGraph({
             pendingExternalProjection.current = null;
         }
         const plan = buildAutomaticPathologyGraph(collectCanonicalGraphEntities(nodes), analysisResult?.causalLinks || displayedLinks);
-        const signature = JSON.stringify(plan);
+        const roleLabels = plan.instances.map(instance => {
+            const group = plan.groups.find(group => group.id === instance.groupId);
+            const role = displayedLinks.find(link => link.from === instance.name && link.to === group?.pathologyName && clinicalRoleLabel(link));
+            if (role) return clinicalRoleLabel(role);
+            if (instance.type === 'medication' && analysisSnapshot?.elements.some(element =>
+                element.type === instance.type && element.name === instance.name && element.atcCode === 'S01XA18'))
+                return 'Forme ophtalmique · produit et voie à confirmer';
+            if (instance.type === 'pathology' && /, IIa 26$/i.test(instance.name)) return 'IIa 26 · sous-type à clarifier';
+        });
+        const signature = JSON.stringify([plan, roleLabels]);
         if (automaticLayoutKey.current === signature) return;
         automaticLayoutKey.current = signature;
 
@@ -1573,7 +1580,7 @@ export function RiskNetworkGraph({
         });
         const looseY = plan.groups.length ? rowY + rowHeight + 90 : 80;
         let looseIndex = 0;
-        const instanceNodes: Node[] = plan.instances.map(instance => {
+        const instanceNodes: Node[] = plan.instances.map((instance, index) => {
             const old = previous.get(instance.id);
             const template = old || templates.get(instance.canonicalId);
             const suggested = positions.get(instance.id) || { x: 60 + (looseIndex % 4) * 250, y: looseY + Math.floor(looseIndex++ / 4) * 130 };
@@ -1586,7 +1593,7 @@ export function RiskNetworkGraph({
                 id: instance.id, type: 'clinicalEntity', parentId: instance.groupId,
                 position: keepMovedPosition(old, suggested),
                 data: { ...template?.data, label: instance.name, type: instance.type, entityId: instance.entityId,
-                    canonicalId: instance.canonicalId, membershipKinds: instance.membershipKinds,
+                    roleLabel: roleLabels[index], canonicalId: instance.canonicalId, membershipKinds: instance.membershipKinds,
                     sharedGroupCount: instance.sharedGroupCount, autoLayoutPosition: suggested },
                 style: { background: colors.bg, border: `2px ${adverse && !manifestation ? 'dashed' : 'solid'} ${borderColor}`,
                     color: colors.text, borderRadius: 12, padding: '12px 14px', width: instance.type === 'pathology' ? 240 : 210,
@@ -1605,7 +1612,7 @@ export function RiskNetworkGraph({
             return next;
         });
         setHiddenGroups(hidden => new Set([...hidden].filter(id => layoutGroups.some(group => group.id === id))));
-    }, [analysisResult, displayedLinks, nodes, groupColors, getItemColors, setNodes]);
+    }, [analysisSnapshot, analysisResult, displayedLinks, nodes, groupColors, getItemColors, setNodes]);
 
     useEffect(() => {
         if (automaticGrouping) applyAutomaticGroups();
@@ -1830,12 +1837,15 @@ export function RiskNetworkGraph({
                             {/* Score en temps réel */}
                             {displayedLinks.length > 0 && (
                                 <div className="mt-3 p-2 bg-gradient-to-r from-gray-50 to-gray-100 dark:from-gray-800 dark:to-gray-900 rounded-lg border">
-                                    <p className="text-xs font-medium mb-2">Relations à examiner</p>
+                                    <Button size="sm" variant="outline" aria-pressed={showHypotheses} onClick={() => setShowHypotheses(value => !value)}>
+                                        {showHypotheses ? 'Masquer les autres hypothèses' : 'Afficher les autres hypothèses'}
+                                    </Button>
+                                    <p className="mt-2 text-xs font-medium">Alertes par paire</p>
                                     <div className="flex gap-1 text-[10px]">
                                         <Badge variant="outline" className="text-red-600 border-red-300">{liveStats.redLinks} risque(s) élevé(s)</Badge>
                                         <Badge variant="outline" className="text-amber-700 border-amber-300">{liveStats.orangeLinks} prudence(s)</Badge>
                                     </div>
-                                    <p className="mt-1 text-[10px] text-muted-foreground">Les copies ne multiplient pas les alertes. Aucun score clinique n’est déduit du nombre de liens.</p>
+                                    <p className="mt-1 text-[10px] text-muted-foreground">Les alertes incluent les risques des liens secondaires masqués. Aucun score clinique n’est déduit du nombre de liens.</p>
 
                                     {/* Toggle schéma proposé */}
                                     {proposedNodes.length > 0 && (
@@ -1903,7 +1913,7 @@ export function RiskNetworkGraph({
                                             >
                                                 <div className="flex items-center justify-between mb-1">
                                                     <span className="text-xs font-medium" style={{ color: group.color }}>
-                                                        {group.name}
+                                                        {graphEntityLabel(group.name)}
                                                     </span>
                                                     <div className="flex gap-0.5">
                                                         <Button
@@ -1934,7 +1944,7 @@ export function RiskNetworkGraph({
                                                         const node = nodes.find(n => n.id === memberId);
                                                         return node ? (
                                                             <Badge key={memberId} variant="outline" className="text-[10px] bg-white dark:bg-black">
-                                                                {(node.data.label as string).slice(0, 10)}...
+                                                                {graphEntityLabel(String(node.data.label))}
                                                             </Badge>
                                                         ) : null;
                                                     })}
@@ -2558,7 +2568,11 @@ export function RiskNetworkGraph({
                                     )}
                                     <div>
                                         <p className="font-semibold text-sm">{alert.title}</p>
-                                        <p className="text-sm text-muted-foreground mt-1">{alert.description}</p>
+                                        {alert.links.map((link, index) => <div key={index} className="mt-2 space-y-1">
+                                            <p className="text-sm font-medium">{relationPresentation(link).label}</p>
+                                            <p className="text-sm">{link.evidence}</p>
+                                            <ClinicalLinkEvidence link={link} />
+                                        </div>)}
                                     </div>
                                 </div>
                             </div>

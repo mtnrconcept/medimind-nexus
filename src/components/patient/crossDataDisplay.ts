@@ -90,3 +90,62 @@ export function needsVaricellaWarning(diagnoses: string[]): boolean {
   const chickenpox = /^(?:varicelle(?: sans complication| avec complications?)?|varicella (?:encephalitis|meningitis|pneumonia|with (?:other )?(?:neurological )?complications?))$/;
   return labels.some(name => nephrotic.test(name)) && labels.some(name => chickenpox.test(name));
 }
+
+type DisplayRelation = RelationMetadata & {
+  from: string; to: string; fromType?: string; toType?: string;
+  dangerLevel?: string; webSources?: string[]; evidence?: string;
+};
+
+/** Only attach a conditional indication to a disease when the reviewed edge
+ * identifies that use and its precise product/population scope is understood. */
+export function clinicalRoleLabel(link: DisplayRelation): string | undefined {
+  if (link.validationVersion !== RELATION_ENGINE_VERSION || link.fromType !== 'medication' ||
+      link.toType !== 'pathology' || link.relationKind !== 'indication' ||
+      !clinicalSourceUrls(link.webSources).length) return;
+  const disease = frenchMedicalLabel(link.to);
+  if (/^prednisolone$/i.test(link.from) && /^syndrome néphrotique(?:$|,)/i.test(disease))
+    return 'Traite certaines formes pédiatriques · indication individuelle à confirmer';
+  if (/^aciclovir\b.*(?:perfusion|intraveineu|\bIV\b)/i.test(link.from) && disease === 'Varicelle')
+    return 'Antiviral IV si forme grave ou immunodépression';
+  if (link.conditionalIndication) return 'Indication conditionnelle · ' + link.conditionalIndication;
+}
+
+export function principalRelation(link: DisplayRelation): boolean {
+  return Boolean(clinicalDangerLabel(link) || clinicalRoleLabel(link)) ||
+    (link.evidenceSupport === 'direct' && ['indication', 'manifestation', 'contraindication'].includes(link.relationKind ?? ''));
+}
+
+/** Keep separate mechanisms and their citations inside one alert per typed pair. */
+export function groupRiskPairs<T extends DisplayRelation>(links: T[]): T[][] {
+  const grouped = new Map<string, T[]>();
+  for (const link of links) {
+    const pair = JSON.stringify([[link.fromType, link.from], [link.toType, link.to]].sort());
+    const group = grouped.get(pair) ?? [];
+    group.push(link);
+    grouped.set(pair, group);
+  }
+  const priority = (link: T) => clinicalDangerLabel(link) ? (link.dangerLevel === 'critical' ? 2 : 1) : 0;
+  return [...grouped.values()].map(group => group.sort((a, b) => priority(b) - priority(a)));
+}
+
+/** Older snapshots predate structured final corrections. Repair only the
+ * documented susceptibility finding, keeping separate reports of relapse intact. */
+export function reconcileArchivedDirection<T extends DisplayRelation>(link: T): T {
+  if (link.relationKind !== 'risk_factor' || link.fromType !== 'pathology' || link.toType !== 'pathology' ||
+      !needsVaricellaWarning([link.from, link.to]) || frenchMedicalLabel(link.from) !== 'Varicelle' ||
+      !clinicalSourceUrls(link.webSources).length || !link.evidence?.includes('risque infectieux accru dans les maladies glomérulaires')) return link;
+  return { ...link, from: link.to, to: link.from, evidenceSupport: 'contextual' };
+}
+
+export function graphEntityLabel(name: string): string {
+  const label = frenchMedicalLabel(name);
+  return label.replace(/^(Syndrome néphrotique), IIa 26$/i, '$1');
+}
+
+export function riskContextLabel(link: DisplayRelation): string | undefined {
+  if (!clinicalDangerLabel(link) || frenchMedicalLabel(link.to) !== 'Varicelle') return;
+  if (link.fromType === 'medication' && /^prednisolone$/i.test(link.from))
+    return 'Risque de forme grave · exposition systémique et immunité à vérifier';
+  if (link.fromType === 'pathology' && needsVaricellaWarning([link.from, link.to]))
+    return 'Risque infectieux · immunosuppression à vérifier';
+}

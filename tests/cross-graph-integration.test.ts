@@ -293,7 +293,11 @@ test('contextual uses and associations remain visible without arrows or treatmen
     ] },
     onAnalyzeWithOpenAI: async () => {},
   });
-  const tree = await graph.flush();
+  let tree = await graph.flush();
+  assert.equal((descendants(tree).find(item => item.type === 'ReactFlow')!.props.edges as unknown[]).length, 0);
+  const toggle = descendants(tree).find(item => item.type === 'Button' && textContent(item).includes('Afficher les autres hypothèses'))!;
+  (toggle.props.onClick as () => void)();
+  tree = await graph.flush();
   const flow = descendants(tree).find(item => item.type === 'ReactFlow')!;
   const nodes = normalized(flow.props.nodes) as Array<{ parentId?: string; data: { entityId?: string } }>;
   assert.ok(nodes.filter(node => ['m1', 's1'].includes(node.data.entityId || '')).every(node => !node.parentId));
@@ -453,4 +457,21 @@ test('a severe contextual mechanism takes priority in its own matrix cell and op
   (descendants(cell).find(item => item.type === 'button')!.props.onClick as () => void)();
   tree = await matrix.flush();
   assert.ok(descendants(tree).some(item => item.props['aria-pressed'] === true && textContent(item).includes('Danger élevé')));
+});
+
+test('saved indications retain their conditions while ocular ciclosporin stays unassigned', () => {
+  const diseases = ['Nephrotic syndrome, IIa 26', 'Varicella (VZV) infection'];
+  const drugs = ['Prednisolone', 'ACICLOVIR ACCORD 25 mg/mL, solution à diluer pour perfusion', 'ciclosporin'];
+  const entities = [...diseases.map(name => ({ name, id: name, type: 'pathology' as const })),
+    ...drugs.map(name => ({ name, id: name, type: 'medication' as const }))];
+  const links = drugs.map((from, index) => ({ from, to: diseases[index % 2], fromType: 'medication', toType: 'pathology',
+    validationVersion: contract.RELATION_ENGINE_VERSION, evidenceSupport: 'contextual' as const, relationKind: 'indication' as const,
+    webSources: ['https://www.cdc.gov/'], citationVerification: 'provider_trace' as const }));
+  const plan = grouping.buildAutomaticPathologyGraph(entities, links);
+  assert.deepEqual(plan.instances.filter(node => node.membershipKinds.includes('conditional_indication')).map(node => node.name).sort(), drugs.slice(0, 2).sort());
+  assert.ok(!plan.instances.find(node => node.name === drugs[2])!.groupId);
+  const risks = ['contraindication', 'disease_worsening'].map(relationKind => ({ ...links[0], to: diseases[1],
+    relationKind: relationKind as contract.RelationKind, dangerLevel: 'high' }));
+  assert.equal(display.groupRiskPairs(risks)[0].length, 2);
+  assert.equal(display.groupRiskPairs(risks).length, 1);
 });

@@ -1,3 +1,4 @@
+import { clinicalRoleLabel } from './crossDataDisplay';
 import { normalizeMedicalName, type MedicalEntityType, type SelectedElement } from '../../../supabase/functions/cross-data-analyzer/analysis-utils.ts';
 import { RELATION_ENGINE_VERSION, RELATION_KINDS, type RelationMetadata } from '../../../supabase/functions/cross-data-analyzer/relation-contract.ts';
 
@@ -92,7 +93,7 @@ export interface GraphNodeIdentity {
   data: Record<string, unknown>;
 }
 
-export type GraphMembershipKind = 'pathology' | 'indication' | 'manifestation' | 'adjunctive_use' | 'adverse_effect';
+export type GraphMembershipKind = 'pathology' | 'conditional_indication' | 'indication' | 'manifestation' | 'adjunctive_use' | 'adverse_effect';
 
 export interface GraphEntityInstance {
   id: string;
@@ -221,6 +222,8 @@ export function buildAutomaticPathologyGraph(entities: GraphEntity[], links: Gra
     if (other.type === 'medication' || other.type === 'treatment') {
       if (link.relationKind === 'indication' && link.evidenceSupport === 'direct') {
         addMember(pathologyKey, otherKey, 'indication');
+      } else if (clinicalRoleLabel(link)) {
+        addMember(pathologyKey, otherKey, 'conditional_indication');
       } else if (link.relationKind === 'adjunctive_use' && link.evidenceSupport) {
         addMember(pathologyKey, otherKey, 'adjunctive_use');
       }

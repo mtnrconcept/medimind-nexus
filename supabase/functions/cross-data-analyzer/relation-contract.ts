@@ -13,6 +13,7 @@ export interface EvidenceSource {
 }
 export interface EvidenceQuote { url: string; quote: string; support: 'direct' | 'contextual' }
 export interface RelationMetadata {
+  conditionalIndication?: string;
   relationKind?: RelationKind;
   evidenceSupport?: 'direct' | 'contextual';
   validationVersion?: number;
